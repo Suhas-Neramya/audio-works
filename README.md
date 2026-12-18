@@ -1,170 +1,83 @@
+<p align="center"><img src="Resources/AppIcon-1024.png" width="128" alt="Audio Works icon"></p>
+
 # Audio Works
 
-Dolby Atmos and spatial audio on **any** headphones on macOS (USB, Bluetooth, wireless dongle,
-wired), using Apple's own Atmos decoder and Apple's own spatial renderer. No SIP changes, no
-patching of system files.
+**Dolby Atmos and Spatial Audio on any headphones, on your Mac.**
 
-**Download:** the installer (`Audio-Works-<version>.dmg`) is on the Releases page. The app is not notarized, so the
-first launch needs *System Settings → Privacy & Security → Open Anyway*; the guide inside the disk image has the steps.
-Requires macOS 14 or later (Apple silicon or Intel).
+macOS plays Dolby Atmos in 3D only on AirPods, Beats and the built-in speakers. Audio Works brings it to the
+headphones you already own (USB, Bluetooth, wireless or wired), and lets you play to several headphones and
+speakers at the same time.
 
-The app is called Audio Works; the code and its identifiers still use the earlier name, Spatial Bridge.
+**[Download the latest version](https://github.com/Suhas-Neramya/audio-works/releases/latest)**
 
-## How it works
+## Features
 
-```
-Apple Music (Dolby Atmos = Automatic) ──► Apple's Atmos decoder ──► 9.1.6 PCM (16 ch)
-        │                                                              │
-        ▼                                                              ▼
- "Audio Works" output (selected in the macOS Sound menu)  ──►  loopback input
-                                                                       │
-                                     Apple AUSpatialMixer (headphone HRTF, 15 point sources + LFE)
-                                                                       │
-                                                                       ▼
-                                                        your headphones (any brand)
-```
+- **Dolby Atmos on any headphones.** Atmos from Apple Music (up to 9.1.6) and 5.1 / 7.1 surround are rendered in 3D
+  with Apple's own decoder and spatial renderer.
+- **Apple tuning.** Surround and Atmos use the same speaker positions, listening room and bass level that macOS
+  uses for its own Spatial Audio. A dry mode without the room is one click away.
+- **Multi-output.** Play to several headphones and speakers at once. Each output has its own volume, EQ and delay
+  (up to 10 seconds).
+- **Auto-align.** Lines up all outputs, Bluetooth included, by timing each one with a microphone. You can also
+  align by ear with sync clicks.
+- **Per-app routing.** Send individual apps to the outputs you choose.
+- **Equalizer.** A 10-band parametric EQ with presets for every output.
+- **Stereo your way.** Keep stereo as it is, widen it, or upmix it to 9.1.6. Upmixed stereo is always labelled as
+  stereo, never as Dolby Atmos.
+- **Honest status.** The app shows the format that is really playing, and its Diagnostics page shows how the sound
+  is being rendered.
 
-| Route | What it does | Status |
-|---|---|---|
-| **Dolby Atmos / Multichannel (9.1.6)** (default) | Select **Audio Works** in the Sound menu. Apps render 5.1/7.1/7.1.4/9.1.6 into it; Apple Music decodes Atmos to a 9.1.6 bed (7.1.4 with the `atmos714` driver preset). The app binauralizes it with Apple's `AUSpatialMixer` onto your headphones. | Verified on macOS 27.0.1 with a Jabra Evolve2 30 SE |
-| **Spatialize Stereo (all apps)** | A Core Audio process tap of everything playing on the headphones, rendered through `AUSpatialMixer` as two virtual speakers, as an ambience bed, or (**Upmix to 9.1.6**) upmixed onto 16 virtual speakers. | Verified (tap path); upmix verified with the test signal |
-| **Built-in speaker aggregate (experimental)** | Creates "*Headphones* – Spatial Audio": an aggregate with the built-in speakers as clock/main device and stereo mapped onto the headphones (the community workaround). | Device creation and routing verified; macOS showed no Spatial Audio UI for it |
+## Requirements
 
-The menu bar volume keeps working: it controls the Audio Works device, and the app mirrors its position
-onto the headphones' own volume control (and back), so the loudness matches playing to them directly.
-There is no output limiter: very hot masters can exceed full scale after the 3D mix; lower Output gain if so.
+- macOS 14.2 or later, on an Apple silicon or Intel Mac
+- Apple Music (or another app that plays Dolby Atmos or surround sound) for Atmos content
 
-## Verified results (this Mac, macOS 27.0.1, SIP enabled)
+## Install
 
-- The HAL driver loads in coreaudiod and appears as **Audio Works** in the native Sound menu. The
-  default is 16 in / 16 out with an explicit L R C LFE Ls Rs Rls Rrs Lw Rw Vhl Vhr Ltm Rtm Ltr Rtr
-  (Atmos 9.1.6) layout. The `atmos714` preset (`Driver/configure-identity.sh`) gives the earlier
-  12 in / 12 out with an explicit L R C LFE Ls Rs Rls Rrs Vhl Vhr Ltr Rtr layout.
-- A 12-channel test file arrived channel-exact through the loopback, with 0 underruns.
-- **Apple Music, Dolby Atmos = Automatic**, playing an Atmos track to the 12-channel Audio Works (now the `atmos714` preset): the centre, LFE,
-  surround **and height** channels were populated, so this is a real decoded 7.1.4 Atmos bed. It was
-  detected as *Dolby Atmos · 7.1.4* and rendered to the Jabra with 0 underruns.
-- **Apple Music renders to 9.1.6** when the device advertises 16 channels (Dolby Atmos = Automatic).
-  Measured on an Atmos track: Lw/Rw carried object energy (peaks about -26.7 dB, only intermittently
-  active), Vhl/Vhr/Ltr/Rtr were active throughout, and Ltm/Rtm stayed at about -108 dB in that mix.
-  On a 16-channel device the app labels any wide or height activity as *Dolby Atmos · 9.1.6*, so the
-  badge does not flicker when the wides go quiet.
-- **Apple's decoder renders at most 9.1.6.** With a 22-channel driver (`atmos_max` preset: 9.1.6 plus
-  Lc Rc Cs Vhc Ts Tbc via `SBChannelLabels`), Apple Music (Atmos, Automatic) filled all 16 of the
-  9.1.6 channels, while Lc/Rc/Cs/Vhc/Ts/Tbc stayed at exactly -120 dB (digital silence) the whole time.
-  So 9.1.6 is the default. Larger layouts are only useful for testing (the app shows them as
-  *Dolby Atmos · extended*).
-- With Dolby Atmos = *Always On*, Music renders Atmos to binaural stereo itself and sends only two
-  channels, so **use Automatic**. The app shows the setting and can switch it for you. Measured key:
-  `com.apple.Music preferredDolbyAtmosPlaySetting` 10 = Automatic, 20 = Always On.
-- Offline impulse self-test of the renderer (`sbctl engine selftest`): about 650–730 µs interaural
-  delay and about 16 dB level difference at ±90°, so this is genuine HRTF rendering, not panning.
+1. Download `Audio-Works-<version>.dmg` from [Releases](https://github.com/Suhas-Neramya/audio-works/releases/latest)
+   and drag **Audio Works** to Applications.
+2. Open the app. It is not notarized by Apple, so macOS blocks it the first time: go to
+   **System Settings → Privacy & Security** and click **Open Anyway**. You only do this once.
+3. In the app, click **Install** for the Audio Works output and enter your administrator password.
+4. Allow **Microphone** access when macOS asks. The app needs it to read its own virtual output.
+5. Choose **Audio Works** as your sound output.
+6. In Apple Music, set **Settings → Playback → Dolby Atmos** to **Automatic**. The app can do this for you.
 
-## Stereo upmix to 9.1.6 (not Atmos)
+Play an Atmos track and the app shows **Dolby Atmos · 9.1.6**.
 
-*Stereo as → Upmix to 9.1.6* (`StereoStyle.upmix916`) applies to 2-channel sources in **Fixed** mode.
-A real-time upmixer spreads the stereo signal over the 16 virtual 9.1.6 speakers:
+## Privacy
 
-- **Centre:** each block, the correlated (centre-panned) part of the mid signal is estimated from the
-  L/R correlation and balance and moved to C, power-preserving. At most 75 % of it moves, so L/R keep a
-  phantom centre and the image does not collapse.
-- **Front:** the L/R residual stays on L/R, with a little of it on Lw/Rw for width.
-- **Ambience:** the side signal (L−R) plus some residual goes to Ls/Rs/Rls/Rrs (-6/-7 dB). Each channel
-  has its own 5–25 ms delay and two short allpasses, so the result is diffuse rather than doubled. The
-  six heights get the same treatment high-passed at 200 Hz, at -9/-10.5 dB.
-- **LFE:** the mono sum low-passed at 100 Hz.
+- System Integrity Protection stays on, and no system files are changed.
+- Your microphone is used only while you run **Auto-align → Measure**, to time your speakers and headphones.
+- Nothing is recorded, saved or sent anywhere.
 
-Loudness matches *Virtual speakers* to within about 0.5 dB on the test signal. The render path is
-allocation-free and lock-free. In release builds `sbctl engine tone --channels 2` used about 3.9 % of
-one core with the upmix versus 1.3 % for virtual speakers.
+## Good to know
 
-This is an **upmix, not Dolby Atmos**: the detected format stays *Stereo*, `SpatialEngineStatus.upmixActive`
-is set, and the channel meters show the 16 upmixed virtual-speaker levels. Try it with
-`sbctl engine tone --channels 2 --stereo-style upmix916` (also works with `tap` and `loopback`).
-
-## Surround and Atmos rendering
-
-By default the engine loads the setup macOS uses for its own Spatial Audio on headphones, read from the system's
-tuning files (`/System/Library/Audio/Tunings/Generic`): Apple's renderer in bed mode with its speaker positions,
-listening room (impulse responses) and bass level. After loading, the renderer's state is read back and compared
-with those files value by value; Diagnostics shows the result, and shows a fallback line only if the tuning could
-not be used (2-channel sources, layouts other than 5.1 / 7.1 / 7.1.4 / 9.1.6, or files missing on a future macOS).
-"Dry" in the settings renders the virtual speakers with no room. Some of the settings involved are not in Apple's
-public headers, so a macOS update can change them; the engine then falls back to dry and says so.
-
-## Lining up several outputs
-
-Each output can be delayed by up to 10,000 ms. Auto-align (Outputs pane) finds the right delays in one of three ways:
-
-- **Measure** plays a short noise from each output and times it with a wired or built-in microphone, then sets the
-  delays and checks the result. This is the only way to get Bluetooth right, as those devices do not report their
-  real latency. It finds latencies up to 3 s. The microphone is open only during the measurement; nothing is saved.
-- **Use estimates** uses the latency each device reports, and at least 150 ms for Bluetooth.
-- **Sync clicks** ticks on every output at once, so the delays can be set by ear.
-
-Measure again if a Bluetooth device sounds off after reconnecting: its latency can change.
-From the command line: `sbctl engine align --outputs <uid>,<uid> --mic <uid>` (audible).
-
-## What macOS does not allow (tested, documented)
-
-macOS shows the **Spatial Audio section / "Dolby Atmos" label in Control Centre only for devices it
-deems eligible** (AirPods/Beats, built-in speakers). With SIP enabled there is no way to add a
-third-party headset to that list:
-
-1. **HAL property scan.** 3.5 M four-char property selectors were probed on the built-in speakers and
-   on the Jabra. No "spatial capable" property exists; the only differences are standard data/clock
-   source properties.
-2. **Identity spoof.** The driver can present itself as *AirPods Pro* (Bluetooth transport, model
-   `200E 4C`, headphone terminal type) via `Driver/configure-identity.sh`. macOS showed no Spatial
-   Audio UI, and stopped routing audio to the device.
-3. **Built-in speaker aggregate.** No Spatial Audio UI, and no volume control.
-
-Eligibility is decided inside Apple's Bluetooth and audio daemons. Changing that would require
-patching system binaries with SIP off, which is out of scope. The app therefore shows the **real
-detected format** (Stereo / 5.1 / 7.1 / Dolby Atmos · 7.1.4 / 9.1.6) in its own window and menu bar extra
-and never fakes an Apple indicator. Head tracking is not used (third-party headphones expose no
-motion data to macOS).
-
-## Install / use
-
-```bash
-./scripts/build-app.sh      # builds "build/Audio Works.app" (app + sbctl + driver), no Xcode needed
-./scripts/install-app.sh    # copies it to /Applications and launches it
-```
-
-1. Open **Audio Works** and click **Install** for the Audio Works output (administrator password; SIP stays on).
-2. Apple Music → Settings → Playback → **Dolby Atmos: Automatic** (or press *Set to Automatic* in the app).
-3. Select **Audio Works** in the macOS Sound menu. The first time, allow the audio-input prompt
-   (the app reads its own loopback).
-4. Play an Atmos track. The app's badge shows **Dolby Atmos · 9.1.6** and the 16 channel meters move
-   (**Dolby Atmos · 7.1.4** and 12 meters with the `atmos714` driver preset).
-
-The app runs in the background (optional launch at login, optional menu bar icon). When headphones
-connect it can switch the output to Audio Works automatically. When they disconnect it falls back
-to a physical output, so audio never goes to a dead device.
-
-## Command line (`sbctl`)
-
-```
-sbctl devices                  devices + headphone classification
-sbctl status                   live status of the running app
-sbctl driver                   driver state
-sbctl default <uid|name>       set the system output
-sbctl native create|destroy|list
-sbctl engine selftest|tone|tap|loopback ...   renderer tests (see `sbctl engine help`)
-```
-
-## Layout
-
-- `Driver/`: AudioServerPlugIn (C) 9.1.6 loopback (16 ch; 7.1.4 via the `atmos714` preset) with
-  volume/mute, configurable identity, and a harness with 115+ checks (`Driver/tests/run.sh`).
-- `Sources/SpatialBridgeCore/`: Core Audio helpers, device monitor, headphone classifier, native
-  aggregate route, driver installer, and `Engine/` (AUSpatialMixer renderer: loopback, tap and test
-  sources).
-- `Sources/SpatialBridge/`: SwiftUI app (controller, UI, preferences, Apple Music setting).
-- `Sources/sbctl/`: CLI.
+- The Dolby Atmos label in Control Centre is reserved by macOS for AirPods, Beats and the built-in speakers.
+  Audio Works shows the real format in its own window and menu bar icon instead.
+- Head tracking and Personalised Spatial Audio profiles are not available to third-party apps.
+- The Apple tuning reads settings that ship with macOS. If a macOS update changes them, the app switches to dry
+  rendering and says so in Diagnostics.
 
 ## Uninstall
 
-In the app: Settings → Audio Works output → **Uninstall**. Then delete
-`/Applications/Audio Works.app`.
+In the app, open **Settings → Audio Works output → Uninstall**. This restores your normal sound setup. Then quit
+the app and move it to the Trash.
+
+## Build from source
+
+No Xcode project is needed, only the Xcode command line tools.
+
+```bash
+./scripts/build-app.sh      # builds build/Audio Works.app (app, command line tool and driver)
+./scripts/install-app.sh    # copies it to /Applications and opens it
+./scripts/make-dmg.sh       # creates the disk image in dist/
+```
+
+How it works, the measurements behind it and the command line tool are described in the
+[technical notes](docs/TECHNICAL.md).
+
+---
+
+Audio Works is an independent project and is not affiliated with Apple or Dolby Laboratories. Dolby and Dolby Atmos
+are trademarks of Dolby Laboratories. Apple, AirPods and Apple Music are trademarks of Apple Inc.
