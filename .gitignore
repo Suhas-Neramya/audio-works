@@ -1,0 +1,8 @@
+.build/
+build/
+Driver/build/
+Driver/tests/build/
+.DS_Store
+*.xcodeproj
+.swiftpm/
+dist/

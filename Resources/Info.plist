@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key><string>en</string>
+	<key>CFBundleDisplayName</key><string>Audio Works</string>
+	<key>CFBundleExecutable</key><string>SpatialBridge</string>
+	<key>CFBundleIconFile</key><string>AppIcon</string>
+	<key>CFBundleIdentifier</key><string>dev.spatialbridge.app</string>
+	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+	<key>CFBundleName</key><string>Audio Works</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>2.0.0</string>
+	<key>CFBundleVersion</key><string>2</string>
+	<key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+	<key>LSMinimumSystemVersion</key><string>14.2</string>
+	<key>NSHighResolutionCapable</key><true/>
+	<key>NSPrincipalClass</key><string>NSApplication</string>
+	<key>NSAudioCaptureUsageDescription</key><string>Audio Works captures the sound of the apps you route so it can play them on the outputs you choose. Nothing is recorded or saved.</string>
+	<key>NSMicrophoneUsageDescription</key><string>Audio Works reads its own virtual “Audio Works” output to play it in 3D on your headphones and speakers. Your microphone is used only while you run Auto-align, to time your speakers and headphones. Nothing is recorded or saved.</string>
+	<key>NSHumanReadableCopyright</key><string>Audio Works</string>
+</dict>
+</plist>
