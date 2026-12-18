@@ -11,6 +11,8 @@ struct SpeakerScene3D: NSViewRepresentable {
     let labels: [String]
     let levels: [Float]
     let active: Bool
+    /// The Apple headphone tuning is active: show its speaker positions.
+    var tuned = false
     /// Isolated channel (highlighted; the other speakers dim).
     var solo: Int? = nil
     /// Click on a speaker (its index) or on empty space (nil).
@@ -22,6 +24,7 @@ struct SpeakerScene3D: NSViewRepresentable {
         let model = context.coordinator
         let v = SpeakerSCNView(frame: .zero)
         v.model = model
+        v.delegate = model
         v.scene = model.scene
         v.pointOfView = model.cameraNode
         v.backgroundColor = SpeakerSceneModel.stageColor
@@ -36,13 +39,13 @@ struct SpeakerScene3D: NSViewRepresentable {
         cc.maximumVerticalAngle = 80
         cc.inertiaEnabled = true
         v.onSelect = onSelect
-        model.apply(labels: labels, levels: levels, active: active, solo: solo, animated: false)
+        model.apply(labels: labels, levels: levels, active: active, tuned: tuned, solo: solo, animated: false)
         return v
     }
 
     func updateNSView(_ v: SCNView, context: Context) {
         (v as? SpeakerSCNView)?.onSelect = onSelect
-        context.coordinator.apply(labels: labels, levels: levels, active: active, solo: solo, animated: true)
+        context.coordinator.apply(labels: labels, levels: levels, active: active, tuned: tuned, solo: solo, animated: true)
     }
 }
 
@@ -77,16 +80,22 @@ final class SpeakerSCNView: SCNView {
 }
 
 /// Owns the SceneKit scene. Speakers are rebuilt only when the channel layout changes; level
-/// updates animate driver glow, beams and ripples.
-final class SpeakerSceneModel {
-    static let target = SCNVector3(0, -0.05, -0.2)
-    static let home = SCNVector3(2.0, 2.85, 6.1)
-    static let stageColor = NSColor(srgbRed: 0.075, green: 0.078, blue: 0.086, alpha: 1)
+/// updates animate the rings' glow and their ripples.
+final class SpeakerSceneModel: NSObject, SCNSceneRendererDelegate {
+    // Seen from 24° to the right and 34° up: from there no two speaker labels cover each other
+    // in the 7.1.4 and 9.1.6 layouts, with or without the Apple tuning positions.
+    static let target = SCNVector3(0, 0.2, -0.05)
+    static let home = SCNVector3(2.29, 4.0, 5.1)
+    static let stageColor = NSColor(srgbRed: 0.016, green: 0.02, blue: 0.03, alpha: 1)
+    /// The light the sound sources are drawn in, and the deeper blue behind lit labels.
+    static let glow = NSColor(srgbRed: 0.40, green: 0.74, blue: 1.0, alpha: 1)
+    static let glowDeep = NSColor(srgbRed: 0.10, green: 0.44, blue: 0.95, alpha: 1)
 
-    // Room geometry (scene units ≈ metres). Ear level is y = 0; front is −z.
+    // Room geometry (scene units ≈ metres). Ear level is y = 0; front is −z. Speakers sit on a
+    // dome around the listener's head (an ellipsoid: `earRadius` wide, `domeHeight` tall), each at
+    // its true azimuth and elevation as seen from the head.
     static let earRadius: CGFloat = 1.75
-    static let heightRadius: CGFloat = 1.2
-    static let heightY: CGFloat = 1.05
+    static let domeHeight: CGFloat = 1.44
     static let floorY: CGFloat = -0.8
 
     let scene = SCNScene()
@@ -96,6 +105,9 @@ final class SpeakerSceneModel {
     private var speakers: [Speaker] = []
     private var layoutKey: String?
     private var cupRims: [SCNMaterial] = []
+    /// Label pills, resized on the render thread so they keep one on-screen size at any distance.
+    private var labelNodes: [SCNNode] = []
+    private let labelLock = NSLock()
 
     private final class Speaker {
         let index: Int
@@ -104,23 +116,23 @@ final class SpeakerSceneModel {
         var labelSolo: NSImage!
         let driver: SCNMaterial
         let surround: SCNMaterial
-        let beam: SCNNode
         let waves: SCNNode
         let label: SCNMaterial
         let labelOn: NSImage
         let labelOff: NSImage
         var lit = false
         var labelState = 0   // 0 off, 1 lit, 2 solo
-        init(index: Int, driver: SCNMaterial, surround: SCNMaterial, beam: SCNNode, waves: SCNNode,
+        init(index: Int, driver: SCNMaterial, surround: SCNMaterial, waves: SCNNode,
              label: SCNMaterial, labelOn: NSImage, labelOff: NSImage) {
-            self.index = index; self.driver = driver; self.surround = surround; self.beam = beam
+            self.index = index; self.driver = driver; self.surround = surround
             self.waves = waves; self.label = label; self.labelOn = labelOn; self.labelOff = labelOff
         }
     }
 
-    private var accent: NSColor { NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? .systemBlue }
+    private var floorGlow: SCNMaterial?
 
-    init() {
+    override init() {
+        super.init()
         scene.background.contents = Self.stageImage()
 
         let cam = SCNCamera()
@@ -139,9 +151,11 @@ final class SpeakerSceneModel {
         cameraNode.look(at: Self.target)
         scene.rootNode.addChildNode(cameraNode)
 
-        addLight(.ambient, intensity: 300, euler: nil)
-        addLight(.directional, intensity: 620, euler: SCNVector3(-0.95, 0.5, 0))          // key, above-front-right
-        addLight(.directional, intensity: 240, euler: SCNVector3(-0.35, .pi + 0.4, 0))    // rim, from behind the room
+        // The sound sources are light themselves; these only shape the listener: a dim key and a
+        // blue rim from behind, so the head reads as a silhouette with a lit edge.
+        addLight(.ambient, intensity: 160, euler: nil)
+        addLight(.directional, intensity: 420, euler: SCNVector3(-0.95, 0.5, 0))
+        addLight(.directional, intensity: 900, euler: SCNVector3(-0.35, .pi + 0.4, 0), color: Self.glow)
 
         scene.rootNode.addChildNode(room)
         scene.rootNode.addChildNode(speakerRoot)
@@ -149,10 +163,11 @@ final class SpeakerSceneModel {
         buildListener()
     }
 
-    private func addLight(_ type: SCNLight.LightType, intensity: CGFloat, euler: SCNVector3?) {
+    private func addLight(_ type: SCNLight.LightType, intensity: CGFloat, euler: SCNVector3?, color: NSColor = .white) {
         let n = SCNNode()
         n.light = SCNLight()
         n.light!.type = type
+        n.light!.color = color
         n.light!.intensity = intensity
         if let euler { n.eulerAngles = euler }
         scene.rootNode.addChildNode(n)
@@ -160,12 +175,12 @@ final class SpeakerSceneModel {
 
     // MARK: Updates
 
-    func apply(labels: [String], levels: [Float], active: Bool, solo: Int? = nil, animated: Bool) {
+    func apply(labels: [String], levels: [Float], active: Bool, tuned: Bool = false, solo: Int? = nil, animated: Bool) {
         let shown = labels.isEmpty ? Self.defaultLayout : labels
-        let key = shown.joined(separator: ",")
+        let key = shown.joined(separator: ",") + (tuned ? "|tuned" : "")
         if key != layoutKey {
             layoutKey = key
-            buildSpeakers(shown)
+            buildSpeakers(shown, tuned: tuned)
         }
         var anyLit = false
         SCNTransaction.begin()
@@ -176,9 +191,8 @@ final class SpeakerSceneModel {
             let t = active && !muted && !labels.isEmpty && s.index < levels.count ? CGFloat(SpeakerMap.amount(levels[s.index])) : 0
             s.root.opacity = muted ? 0.3 : 1
             s.labelNode.opacity = muted ? 0.4 : 1
-            s.driver.emission.intensity = 0.06 + 2.2 * t
-            s.surround.emission.intensity = 0.9 * t
-            s.beam.opacity = 0.3 * t
+            s.driver.emission.intensity = 0.42 + 2.6 * t
+            s.surround.emission.intensity = 0.22 + 1.1 * t
             s.waves.opacity = min(1, 1.4 * t)
             s.waves.isPaused = t < 0.03
             let lit = t > 0.02
@@ -192,7 +206,8 @@ final class SpeakerSceneModel {
                 if let plane = s.labelNode.geometry as? SCNPlane { plane.width = plane.height * img.size.width / img.size.height }
             }
         }
-        for m in cupRims { m.emission.intensity = anyLit ? 1.2 : 0.1 }
+        for m in cupRims { m.emission.intensity = anyLit ? 1.6 : 0.35 }
+        floorGlow?.emission.intensity = anyLit ? 0.75 : 0.3
         SCNTransaction.commit()
     }
 
@@ -230,17 +245,42 @@ final class SpeakerSceneModel {
 
     static let defaultLayout = ["L", "R", "C", "LFE", "Ls", "Rs", "Rls", "Rrs", "Lw", "Rw", "Vhl", "Vhr", "Ltm", "Rtm", "Ltr", "Rtr"]
 
-    static func point(_ label: String, wides: Bool = true) -> SCNVector3? {
+    /// The point on the dome at a true azimuth / elevation (degrees) seen from the listener's head.
+    static func domePoint(az: Double, el: Double) -> SCNVector3 {
+        let e = CGFloat(min(max(el, -30), 90) * .pi / 180), a = CGFloat(az * .pi / 180)
+        let ce = cos(e) / earRadius, se = sin(e) / domeHeight
+        let t = 1 / sqrt(ce * ce + se * se)
+        let r = t * cos(e)
+        return SCNVector3(r * sin(a), t * sin(e), -r * cos(a))
+    }
+
+    /// Where a speaker is drawn: exactly the direction the engine renders it from. The subwoofer
+    /// has no direction, so it sits on the floor in front.
+    static func point(_ label: String, wides: Bool = true, tuned: Bool = false) -> SCNVector3? {
         if label == "LFE" { return SCNVector3(-0.48, floorY + 0.15, -earRadius * 1.12) }
         if label == "LFE2" { return SCNVector3(0.48, floorY + 0.15, -earRadius * 1.12) }
-        guard let p = SpeakerMap.position(label, wides: wides) else { return nil }
-        let a = CGFloat(p.az * .pi / 180)
-        if p.el >= 80 { return SCNVector3(0, heightY + 0.1, 0) }
-        if p.el > 0 {
-            let r = p.el >= 55 ? heightRadius * 0.8 : heightRadius
-            return SCNVector3(r * sin(a), heightY, -r * cos(a))
+        guard let p = SpeakerMap.position(label, wides: wides, tuned: tuned) else { return nil }
+        return domePoint(az: p.az, el: p.el)
+    }
+
+    // MARK: Label size
+
+    func renderer(_ renderer: SCNSceneRenderer, updateAtTime time: TimeInterval) {
+        guard let pov = renderer.pointOfView else { return }
+        sizeLabels(from: pov.presentation.worldPosition)
+    }
+
+    /// Scales every label with its distance to the eye: far speakers stay as readable as near ones.
+    func sizeLabels(from eye: SCNVector3) {
+        labelLock.lock()
+        let nodes = labelNodes
+        labelLock.unlock()
+        for n in nodes {
+            let p = n.position
+            let d = sqrt((p.x - eye.x) * (p.x - eye.x) + (p.y - eye.y) * (p.y - eye.y) + (p.z - eye.z) * (p.z - eye.z))
+            let k = max(0.5, min(3, d / 5.4))
+            n.scale = SCNVector3(k, k, k)
         }
-        return SCNVector3(earRadius * sin(a), 0, -earRadius * cos(a))
     }
 
     // MARK: Room and listener
@@ -262,23 +302,29 @@ final class SpeakerSceneModel {
         floorNode.renderingOrder = -10
         room.addChildNode(floorNode)
 
-        // Ear-level and height rings as thin tubes (crisper than 1-px lines).
+        // Ear-level ring as a thin tube (crisper than a 1-px line); the rings of the height
+        // speakers are added with the speakers, at their real elevation.
         room.addChildNode(ring(radius: Self.earRadius, y: 0, alpha: 0.16))
-        room.addChildNode(ring(radius: Self.heightRadius, y: Self.heightY, alpha: 0.11))
-        room.addChildNode(ring(radius: Self.heightRadius * 0.8, y: Self.heightY, alpha: 0.05))
     }
 
     private func buildListener() {
         let skin = SCNMaterial()
         skin.lightingModel = .physicallyBased
-        skin.diffuse.contents = NSColor(white: 0.6, alpha: 1)
-        skin.roughness.contents = 0.55
+        skin.diffuse.contents = NSColor(white: 0.2, alpha: 1)
+        skin.roughness.contents = 0.42
         skin.metalness.contents = 0.0
 
         let head = SCNNode(geometry: SCNSphere(radius: 0.125))
         head.geometry?.materials = [skin]
         head.scale = SCNVector3(0.9, 1.08, 1.0)
         room.addChildNode(head)
+
+        // A nose, so the way the listener faces reads from any angle.
+        let nose = SCNNode(geometry: SCNSphere(radius: 0.026))
+        nose.geometry?.materials = [skin]
+        nose.scale = SCNVector3(0.8, 1.1, 1.2)
+        nose.position = SCNVector3(0, -0.012, -0.122)
+        room.addChildNode(nose)
 
         let neck = SCNNode(geometry: SCNCone(topRadius: 0.045, bottomRadius: 0.06, height: 0.1))
         neck.geometry?.materials = [skin]
@@ -288,7 +334,7 @@ final class SpeakerSceneModel {
         // Headphones: dark band over the head, cups with an accent rim that lights while audio plays.
         let dark = SCNMaterial()
         dark.lightingModel = .physicallyBased
-        dark.diffuse.contents = NSColor(white: 0.1, alpha: 1)
+        dark.diffuse.contents = NSColor(white: 0.06, alpha: 1)
         dark.roughness.contents = 0.35
         dark.metalness.contents = 0.3
         let arc: [SCNVector3] = stride(from: -92.0, through: 92.0, by: 11.5).map { d in
@@ -301,8 +347,8 @@ final class SpeakerSceneModel {
         let rim = SCNMaterial()
         rim.lightingModel = .constant
         rim.diffuse.contents = NSColor.black
-        rim.emission.contents = accent
-        rim.emission.intensity = 0.1
+        rim.emission.contents = Self.glow
+        rim.emission.intensity = 0.35
         cupRims.append(rim)
         for side: CGFloat in [-1, 1] {
             let cup = SCNNode(geometry: SCNCylinder(radius: 0.062, height: 0.05))
@@ -317,106 +363,119 @@ final class SpeakerSceneModel {
             room.addChildNode(ring)
         }
 
-        room.addChildNode(shadow(at: SCNVector3(0, Self.floorY + 0.002, 0.02), size: 0.7, alpha: 0.45))
+        // A pool of light on the floor under the listener; brighter while sound plays.
+        let pool = SCNMaterial()
+        pool.lightingModel = .constant
+        pool.diffuse.contents = NSColor.black
+        pool.emission.contents = Self.poolImage
+        pool.emission.intensity = 0.3
+        pool.blendMode = .add
+        pool.writesToDepthBuffer = false
+        pool.isDoubleSided = true
+        floorGlow = pool
+        let poolPlane = SCNPlane(width: 3.0, height: 3.0)
+        poolPlane.materials = [pool]
+        let poolNode = SCNNode(geometry: poolPlane)
+        poolNode.eulerAngles = SCNVector3(-CGFloat.pi / 2, 0, 0)
+        poolNode.position = SCNVector3(0, Self.floorY + 0.004, 0)
+        poolNode.renderingOrder = -6
+        room.addChildNode(poolNode)
     }
 
     // MARK: Speakers
 
-    private func buildSpeakers(_ labels: [String]) {
+    /// Every sound source is a pair of glowing rings with a soft disc of light between them, turned
+    /// toward the listener: a wide ring in front and a smaller one behind, like a shallow dish.
+    /// The rings brighten with the channel's level and send ripples toward the listener.
+    private func buildSpeakers(_ labels: [String], tuned: Bool) {
         speakerRoot.childNodes.forEach { $0.removeFromParentNode() }
         speakers.removeAll()
-        let accent = self.accent
-
-        let cabinet = SCNMaterial()
-        cabinet.lightingModel = .physicallyBased
-        cabinet.diffuse.contents = NSColor(white: 0.16, alpha: 1)
-        cabinet.roughness.contents = 0.75
-        cabinet.metalness.contents = 0.1
-        let metal = SCNMaterial()
-        metal.lightingModel = .physicallyBased
-        metal.diffuse.contents = NSColor(white: 0.22, alpha: 1)
-        metal.roughness.contents = 0.7
-        metal.metalness.contents = 0.4
-        let guide = SCNMaterial()
-        guide.lightingModel = .constant
-        guide.diffuse.contents = NSColor.white.withAlphaComponent(0.12)
-        guide.writesToDepthBuffer = false
+        var pills: [SCNNode] = []
+        let glow = Self.glow
 
         let wides = labels.contains("Lw") || labels.contains("Rw")
+
+        // One ring per elevation the height speakers use, at that elevation on the dome.
+        let elevations = Set(labels.compactMap { l -> Int? in
+            guard !l.hasPrefix("LFE"), let e = SpeakerMap.position(l, wides: wides, tuned: tuned)?.el, e > 0.5, e < 80 else { return nil }
+            return Int(e.rounded())
+        })
+        for e in elevations {
+            let q = Self.domePoint(az: 90, el: Double(e))
+            speakerRoot.addChildNode(ring(radius: q.x, y: q.y, alpha: 0.1))
+        }
+
         for (i, label) in labels.enumerated() {
-            guard let p = Self.point(label, wides: wides) else { continue }
+            guard var p = Self.point(label, wides: wides, tuned: tuned) else { continue }
             let isSub = label.hasPrefix("LFE")
-            let isHeight = !isSub && p.y > 0.01
-            let w: CGFloat = isSub ? 0.3 : (isHeight ? 0.17 : 0.19)
-            let h: CGFloat = isSub ? 0.28 : (isHeight ? 0.17 : 0.27)
-            let d: CGFloat = isSub ? 0.3 : 0.15
+            let isHeight = !isSub && (SpeakerMap.position(label, wides: wides, tuned: tuned)?.el ?? 0) > 0.5
+            let R: CGFloat = isSub ? 0.24 : (isHeight ? 0.15 : 0.17)
+            if isSub { p.y = Self.floorY + 0.03 }   // the subwoofer's rings lie on the floor
 
             let node = SCNNode()
             node.name = "spk:\(i)"
             node.position = p
             speakerRoot.addChildNode(node)
-            node.look(at: isSub ? SCNVector3(0, p.y, 0) : SCNVector3(0, -0.02, 0))
+            // The node's −z axis is the way the sound leaves: toward the head, or straight up for the sub.
+            if isSub { node.eulerAngles = SCNVector3(CGFloat.pi / 2, 0, 0) } else { node.look(at: SCNVector3(0, -0.02, 0)) }
 
-            let box = SCNBox(width: w, height: h, length: d, chamferRadius: min(w, h) * 0.12)
-            box.materials = [cabinet]
-            node.addChildNode(SCNNode(geometry: box))
-
-            // Front baffle: woofer (lit cone + surround ring), tweeter on taller cabinets.
-            let front = -d / 2 - 0.002
-            let wr = w * 0.34
-            let wy: CGFloat = (isSub || isHeight) ? 0 : -h * 0.14
-            let driver = SCNMaterial()
-            driver.lightingModel = .constant
-            driver.diffuse.contents = NSColor(white: 0.05, alpha: 1)
-            driver.emission.contents = accent
-            driver.emission.intensity = 0.06
-            let cone = SCNNode(geometry: SCNCylinder(radius: wr * 0.82, height: 0.006))
-            cone.geometry?.materials = [driver]
-            cone.eulerAngles = SCNVector3(CGFloat.pi / 2, 0, 0)
-            cone.position = SCNVector3(0, wy, front)
-            node.addChildNode(cone)
-            let surround = SCNMaterial()
-            surround.lightingModel = .physicallyBased
-            surround.diffuse.contents = NSColor(white: 0.08, alpha: 1)
-            surround.roughness.contents = 0.6
-            surround.emission.contents = accent
-            surround.emission.intensity = 0
-            let ringNode = SCNNode(geometry: SCNTorus(ringRadius: wr * 0.9, pipeRadius: wr * 0.12))
-            ringNode.geometry?.materials = [surround]
-            ringNode.eulerAngles = SCNVector3(CGFloat.pi / 2, 0, 0)
-            ringNode.position = SCNVector3(0, wy, front)
-            node.addChildNode(ringNode)
-            if !isSub && !isHeight {
-                let tweeter = SCNNode(geometry: SCNSphere(radius: w * 0.11))
-                tweeter.geometry?.materials = [driver]
-                tweeter.scale = SCNVector3(1, 1, 0.45)
-                tweeter.position = SCNVector3(0, h * 0.27, front)
-                node.addChildNode(tweeter)
+            let rings = SCNMaterial()
+            rings.lightingModel = .constant
+            rings.diffuse.contents = NSColor.black
+            rings.emission.contents = glow
+            rings.emission.intensity = 0.42
+            func torus(_ radius: CGFloat, pipe: CGFloat, z: CGFloat) {
+                let t = SCNTorus(ringRadius: radius, pipeRadius: pipe)
+                t.ringSegmentCount = 72
+                t.pipeSegmentCount = 10
+                t.materials = [rings]
+                let n = SCNNode(geometry: t)
+                n.eulerAngles = SCNVector3(CGFloat.pi / 2, 0, 0)
+                n.position = SCNVector3(0, 0, z)
+                node.addChildNode(n)
             }
+            torus(R, pipe: R * 0.05, z: 0)
+            torus(R * 0.52, pipe: R * 0.036, z: R * 0.42)
 
-            // Ripples leaving the driver toward the listener.
+            // Disc of light between the rings (also what a click lands on).
+            let disc = SCNMaterial()
+            disc.lightingModel = .constant
+            disc.diffuse.contents = NSColor.black
+            disc.emission.contents = Self.discImage
+            disc.emission.intensity = 0.22
+            disc.blendMode = .add
+            disc.writesToDepthBuffer = false
+            disc.isDoubleSided = true
+            let plane = SCNPlane(width: R * 2.15, height: R * 2.15)
+            plane.materials = [disc]
+            let discNode = SCNNode(geometry: plane)
+            discNode.position = SCNVector3(0, 0, R * 0.2)
+            node.addChildNode(discNode)
+
+            // Ripples leaving the source toward the listener.
             let waves = SCNNode()
-            waves.position = SCNVector3(0, wy, front)
             waves.opacity = 0
             waves.isPaused = true
             node.addChildNode(waves)
             let waveMat = SCNMaterial()
             waveMat.lightingModel = .constant
             waveMat.diffuse.contents = NSColor.black
-            waveMat.emission.contents = accent
-            waveMat.emission.intensity = 1.6
+            waveMat.emission.contents = glow
+            waveMat.emission.intensity = 1.5
             waveMat.writesToDepthBuffer = false
             waveMat.blendMode = .add
             for k in 0..<3 {
-                let r = SCNNode(geometry: SCNTorus(ringRadius: wr, pipeRadius: 0.0028))
+                let wt = SCNTorus(ringRadius: R * 0.8, pipeRadius: 0.003)
+                wt.ringSegmentCount = 60
+                let r = SCNNode(geometry: wt)
                 r.geometry?.materials = [waveMat]
                 r.eulerAngles = SCNVector3(CGFloat.pi / 2, 0, 0)
                 r.opacity = 0
                 waves.addChildNode(r)
                 let period = 1.5
                 let grow = SCNAction.group([
-                    SCNAction.scale(to: 2.3, duration: period),
-                    SCNAction.move(to: SCNVector3(0, 0, -0.3), duration: period),
+                    SCNAction.scale(to: 2.1, duration: period),
+                    SCNAction.move(to: SCNVector3(0, 0, -0.34), duration: period),
                     SCNAction.sequence([SCNAction.fadeOpacity(to: 0.6, duration: period * 0.12),
                                         SCNAction.fadeOpacity(to: 0, duration: period * 0.88)]),
                 ])
@@ -425,59 +484,36 @@ final class SpeakerSceneModel {
                 r.runAction(.sequence([.wait(duration: period / 3 * Double(k)), .repeatForever(.sequence([reset, grow]))]))
             }
 
-            // Beam to the listener's head.
-            let beamMat = SCNMaterial()
-            beamMat.lightingModel = .constant
-            beamMat.diffuse.contents = NSColor.black
-            beamMat.emission.contents = accent
-            beamMat.emission.intensity = 1.3
-            beamMat.writesToDepthBuffer = false
-            beamMat.blendMode = .add
-            let beam = rod(from: node.convertPosition(SCNVector3(0, wy, front), to: speakerRoot),
-                           to: isSub ? SCNVector3(0, -0.25, 0) : SCNVector3(0, 0, 0), radius: 0.0035, material: beamMat)
-            beam.opacity = 0
-            speakerRoot.addChildNode(beam)
-
-            // Stand to the floor for ear-level speakers; a faint guide + floor ring under height speakers.
-            if isHeight {
-                speakerRoot.addChildNode(rod(from: SCNVector3(p.x, p.y - h / 2, p.z), to: SCNVector3(p.x, Self.floorY, p.z), radius: 0.0025, material: guide))
-                speakerRoot.addChildNode(floorDot(at: SCNVector3(p.x, Self.floorY + 0.003, p.z)))
-            } else if !isSub {
-                speakerRoot.addChildNode(rod(from: SCNVector3(p.x, p.y - h / 2, p.z), to: SCNVector3(p.x, Self.floorY, p.z), radius: 0.011, material: metal))
-                let base = SCNNode(geometry: SCNCylinder(radius: 0.085, height: 0.012))
-                base.geometry?.materials = [metal]
-                base.position = SCNVector3(p.x, Self.floorY + 0.006, p.z)
-                speakerRoot.addChildNode(base)
-                speakerRoot.addChildNode(shadow(at: SCNVector3(p.x, Self.floorY + 0.002, p.z), size: 0.42, alpha: 0.5))
-            } else {
-                speakerRoot.addChildNode(shadow(at: SCNVector3(p.x, Self.floorY + 0.002, p.z), size: 0.6, alpha: 0.6))
-            }
-
-            // Label pill above the speaker, always facing the camera and drawn on top.
-            let on = Self.labelImage(label, lit: true, accent: accent)
-            let off = Self.labelImage(label, lit: false, accent: accent)
-            let ph: CGFloat = 0.085
-            let plane = SCNPlane(width: ph * on.size.width / on.size.height, height: ph)
+            // Name above the source, always facing the camera and drawn on top: plain text, dim while
+            // the channel is silent and white while it plays.
+            let on = Self.labelImage(label, lit: true)
+            let off = Self.labelImage(label, lit: false)
+            let ph: CGFloat = 0.125
+            let pill = SCNPlane(width: ph * on.size.width / on.size.height, height: ph)
             let lm = SCNMaterial()
             lm.lightingModel = .constant
             lm.diffuse.contents = off
             lm.readsFromDepthBuffer = false
             lm.writesToDepthBuffer = false
-            plane.materials = [lm]
-            let labelNode = SCNNode(geometry: plane)
+            pill.materials = [lm]
+            let labelNode = SCNNode(geometry: pill)
             labelNode.name = "lbl:\(i)"
-            labelNode.position = SCNVector3(p.x, p.y + h / 2 + 0.11, p.z)
+            labelNode.position = SCNVector3(p.x, p.y + (isSub ? 0.16 : R + 0.1), p.z)
             labelNode.constraints = [SCNBillboardConstraint()]
             labelNode.renderingOrder = 100
             speakerRoot.addChildNode(labelNode)
+            pills.append(labelNode)
 
-            let spk = Speaker(index: i, driver: driver, surround: surround, beam: beam, waves: waves,
+            let spk = Speaker(index: i, driver: rings, surround: disc, waves: waves,
                               label: lm, labelOn: on, labelOff: off)
             spk.root = node
             spk.labelNode = labelNode
-            spk.labelSolo = Self.labelImage("\(label)  SOLO", lit: true, accent: .systemYellow, darkText: true)
+            spk.labelSolo = Self.labelImage("\(label)  SOLO", lit: true, solo: true)
             speakers.append(spk)
         }
+        labelLock.lock()
+        labelNodes = pills
+        labelLock.unlock()
     }
 
     // MARK: Geometry helpers
@@ -485,9 +521,9 @@ final class SpeakerSceneModel {
     private func ring(radius: CGFloat, y: CGFloat, alpha: CGFloat) -> SCNNode {
         let m = SCNMaterial()
         m.lightingModel = .constant
-        m.diffuse.contents = NSColor.white.withAlphaComponent(alpha)
+        m.diffuse.contents = Self.glow.withAlphaComponent(alpha)
         m.writesToDepthBuffer = false
-        let t = SCNTorus(ringRadius: radius, pipeRadius: 0.0045)
+        let t = SCNTorus(ringRadius: radius, pipeRadius: 0.004)
         t.ringSegmentCount = 160
         t.pipeSegmentCount = 8
         t.materials = [m]
@@ -517,33 +553,6 @@ final class SpeakerSceneModel {
         return n
     }
 
-    private func shadow(at p: SCNVector3, size: CGFloat, alpha: CGFloat) -> SCNNode {
-        let plane = SCNPlane(width: size, height: size)
-        let m = SCNMaterial()
-        m.lightingModel = .constant
-        m.diffuse.contents = Self.blobImage
-        m.transparency = alpha
-        m.writesToDepthBuffer = false
-        plane.materials = [m]
-        let n = SCNNode(geometry: plane)
-        n.eulerAngles = SCNVector3(-CGFloat.pi / 2, 0, 0)
-        n.position = p
-        n.renderingOrder = -5
-        return n
-    }
-
-    private func floorDot(at p: SCNVector3) -> SCNNode {
-        let m = SCNMaterial()
-        m.lightingModel = .constant
-        m.diffuse.contents = NSColor.white.withAlphaComponent(0.22)
-        m.writesToDepthBuffer = false
-        let t = SCNTorus(ringRadius: 0.05, pipeRadius: 0.003)
-        t.materials = [m]
-        let n = SCNNode(geometry: t)
-        n.position = p
-        return n
-    }
-
     // MARK: Textures
 
     private static func image(_ size: CGSize, _ draw: (CGContext) -> Void) -> NSImage {
@@ -560,39 +569,36 @@ final class SpeakerSceneModel {
             let cs = CGColorSpace(name: CGColorSpace.sRGB)!
             ctx.setFillColor(stageColor.cgColor)
             ctx.fill(CGRect(x: 0, y: 0, width: 512, height: 512))
-            let g = CGGradient(colorsSpace: cs, colors: [NSColor(white: 1, alpha: 0.07).cgColor, NSColor(white: 1, alpha: 0).cgColor] as CFArray, locations: [0, 1])!
-            ctx.drawRadialGradient(g, startCenter: CGPoint(x: 256, y: 230), startRadius: 0, endCenter: CGPoint(x: 256, y: 230), endRadius: 340, options: [])
+            let g = CGGradient(colorsSpace: cs, colors: [NSColor(srgbRed: 0.16, green: 0.42, blue: 0.9, alpha: 0.13).cgColor,
+                                                         NSColor(srgbRed: 0.16, green: 0.42, blue: 0.9, alpha: 0).cgColor] as CFArray, locations: [0, 1])!
+            ctx.drawRadialGradient(g, startCenter: CGPoint(x: 256, y: 250), startRadius: 0, endCenter: CGPoint(x: 256, y: 250), endRadius: 330, options: [])
         }
     }
 
-    /// Polar grid: rings every 0.5 m, spokes every 30°, a FRONT marker; all fading toward the edge.
+    /// Soft disc of the glow colour: brightest toward the rim, fading to nothing at the edge and
+    /// thinning toward the middle.
+    static let discImage: NSImage = image(CGSize(width: 256, height: 256)) { ctx in
+        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+        ctx.setFillColor(NSColor.black.cgColor)
+        ctx.fill(CGRect(x: 0, y: 0, width: 256, height: 256))
+        let c = glow.usingColorSpace(.sRGB) ?? glow
+        func tone(_ k: CGFloat) -> CGColor { NSColor(srgbRed: c.redComponent * k, green: c.greenComponent * k, blue: c.blueComponent * k, alpha: 1).cgColor }
+        let g = CGGradient(colorsSpace: cs, colors: [tone(0.10), tone(0.22), tone(0.55), tone(0.0)] as CFArray, locations: [0, 0.5, 0.86, 1])!
+        ctx.drawRadialGradient(g, startCenter: CGPoint(x: 128, y: 128), startRadius: 0, endCenter: CGPoint(x: 128, y: 128), endRadius: 126, options: [])
+    }
+
+    /// A few faint rings around the listener and a FRONT marker.
     static func floorImage() -> NSImage {
         let px: CGFloat = 1024
         return image(CGSize(width: px, height: px)) { ctx in
             let c = CGPoint(x: px / 2, y: px / 2)
             let scale = px / 5.2                          // pixels per metre
             ctx.setLineCap(.round)
-            for i in 1...5 {
-                let r = CGFloat(i) * 0.5 * scale
-                let a = 0.09 * (1 - CGFloat(i - 1) / 5.5)
-                ctx.setStrokeColor(NSColor(white: 1, alpha: a).cgColor)
-                ctx.setLineWidth(i == 4 ? 2.2 : 1.4)
-                ctx.strokeEllipse(in: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r))
-            }
-            for k in 0..<12 {
-                let a = CGFloat(k) * .pi / 6
-                let dir = CGPoint(x: sin(a), y: -cos(a))
-                let steps = 24
-                for s in 0..<steps {
-                    let r0 = (0.35 + CGFloat(s) * 2.2 / CGFloat(steps)) * scale
-                    let r1 = (0.35 + CGFloat(s + 1) * 2.2 / CGFloat(steps)) * scale
-                    let alpha = (k % 3 == 0 ? 0.07 : 0.035) * (1 - CGFloat(s) / CGFloat(steps))
-                    ctx.setStrokeColor(NSColor(white: 1, alpha: alpha).cgColor)
-                    ctx.setLineWidth(1.2)
-                    ctx.move(to: CGPoint(x: c.x + dir.x * r0, y: c.y + dir.y * r0))
-                    ctx.addLine(to: CGPoint(x: c.x + dir.x * r1, y: c.y + dir.y * r1))
-                    ctx.strokePath()
-                }
+            for (r, a) in [(0.6, 0.06), (1.2, 0.05), (Double(earRadius), 0.08), (2.3, 0.03)] {
+                let rr = CGFloat(r) * scale
+                ctx.setStrokeColor(glow.withAlphaComponent(CGFloat(a)).cgColor)
+                ctx.setLineWidth(1.4)
+                ctx.strokeEllipse(in: CGRect(x: c.x - rr, y: c.y - rr, width: 2 * rr, height: 2 * rr))
             }
             // FRONT chevron and word (texture top = −z = front).
             let fy = c.y - 2.25 * scale
@@ -610,30 +616,37 @@ final class SpeakerSceneModel {
         }
     }
 
-    static let blobImage: NSImage = image(CGSize(width: 128, height: 128)) { ctx in
+    /// Soft pool of light for the floor under the listener: brightest in the middle, gone at the edge.
+    static let poolImage: NSImage = image(CGSize(width: 256, height: 256)) { ctx in
         let cs = CGColorSpace(name: CGColorSpace.sRGB)!
-        let g = CGGradient(colorsSpace: cs, colors: [NSColor(white: 0, alpha: 0.9).cgColor, NSColor(white: 0, alpha: 0).cgColor] as CFArray, locations: [0, 1])!
-        ctx.drawRadialGradient(g, startCenter: CGPoint(x: 64, y: 64), startRadius: 0, endCenter: CGPoint(x: 64, y: 64), endRadius: 64, options: [])
+        ctx.setFillColor(NSColor.black.cgColor)
+        ctx.fill(CGRect(x: 0, y: 0, width: 256, height: 256))
+        let c = glowDeep.usingColorSpace(.sRGB) ?? glowDeep
+        func tone(_ k: CGFloat) -> CGColor { NSColor(srgbRed: c.redComponent * k, green: c.greenComponent * k, blue: c.blueComponent * k, alpha: 1).cgColor }
+        let g = CGGradient(colorsSpace: cs, colors: [tone(0.5), tone(0.2), tone(0.0)] as CFArray, locations: [0, 0.45, 1])!
+        ctx.drawRadialGradient(g, startCenter: CGPoint(x: 128, y: 128), startRadius: 0, endCenter: CGPoint(x: 128, y: 128), endRadius: 126, options: [])
     }
 
-    static func labelImage(_ text: String, lit: Bool, accent: NSColor, darkText: Bool = false) -> NSImage {
-        let s = NSAttributedString(string: text, attributes: [
-            .font: NSFont.systemFont(ofSize: 30, weight: .semibold),
-            .foregroundColor: darkText ? NSColor(white: 0.08, alpha: 1) : (lit ? NSColor.white : NSColor(white: 1, alpha: 0.62)),
-        ])
+    /// A speaker's name as plain text with a soft dark halo (readable over the rings). `solo`: dark
+    /// text on a yellow pill.
+    static func labelImage(_ text: String, lit: Bool, solo: Bool = false) -> NSImage {
+        let halo = NSShadow()
+        halo.shadowColor = NSColor(white: 0, alpha: 0.9)
+        halo.shadowBlurRadius = 7
+        var attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 30, weight: lit ? .bold : .medium),
+            .foregroundColor: solo ? NSColor(white: 0.08, alpha: 1) : (lit ? NSColor.white : NSColor(white: 1, alpha: 0.5)),
+        ]
+        if !solo { attrs[.shadow] = halo }
+        let s = NSAttributedString(string: text, attributes: attrs)
         let ts = s.size()
         let size = CGSize(width: ceil(ts.width) + 30, height: 46)
         return image(size) { ctx in
-            let rect = CGRect(origin: .zero, size: size).insetBy(dx: 1, dy: 1)
-            let path = CGPath(roundedRect: rect, cornerWidth: rect.height / 2, cornerHeight: rect.height / 2, transform: nil)
-            ctx.addPath(path)
-            ctx.setFillColor(lit ? accent.withAlphaComponent(0.9).cgColor : NSColor(white: 0.1, alpha: 0.72).cgColor)
-            ctx.fillPath()
-            if !lit {
-                ctx.addPath(path)
-                ctx.setStrokeColor(NSColor(white: 1, alpha: 0.12).cgColor)
-                ctx.setLineWidth(1.5)
-                ctx.strokePath()
+            if solo {
+                let rect = CGRect(origin: .zero, size: size).insetBy(dx: 1, dy: 1)
+                ctx.addPath(CGPath(roundedRect: rect, cornerWidth: rect.height / 2, cornerHeight: rect.height / 2, transform: nil))
+                ctx.setFillColor(NSColor.systemYellow.withAlphaComponent(0.95).cgColor)
+                ctx.fillPath()
             }
             s.draw(at: CGPoint(x: (size.width - ts.width) / 2, y: (size.height - ts.height) / 2))
         }
@@ -646,6 +659,7 @@ extension SpeakerSceneModel {
         let r = SCNRenderer(device: MTLCreateSystemDefaultDevice(), options: nil)
         r.scene = scene
         r.pointOfView = cameraNode
+        sizeLabels(from: cameraNode.worldPosition)
         return r.snapshot(atTime: 0, with: size, antialiasingMode: .multisampling4X)
     }
 }

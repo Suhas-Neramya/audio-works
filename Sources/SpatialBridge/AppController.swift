@@ -70,6 +70,9 @@ final class AppController: ObservableObject {
     @Published private(set) var loopbackDepth: LoopbackFormat.BitDepth?
     @Published private(set) var loopbackRates: [Double] = []
     @Published private(set) var loopbackDepths: [LoopbackFormat.BitDepth] = []
+    /// Speaker layout of the Audio Works output (16 = 9.1.6, 12 = 7.1.4) and what the installed driver offers.
+    @Published private(set) var loopbackChannels: Int = 0
+    @Published private(set) var loopbackLayouts: [Int] = []
     @Published private(set) var engineStatus: SpatialEngineStatus?
     @Published private(set) var engineSource: SpatialSource?
     @Published private(set) var builtInSpeakersAvailable = true
@@ -568,6 +571,15 @@ final class AppController: ObservableObject {
         loopbackDepth = LoopbackFormat.bitDepth
         loopbackRates = LoopbackFormat.availableRates
         loopbackDepths = LoopbackFormat.availableDepths
+        loopbackChannels = LoopbackFormat.channels
+        loopbackLayouts = LoopbackFormat.availableChannelCounts
+    }
+
+    /// 9.1.6 (16 channels) or 7.1.4 (12 channels, the layout Apple's headphone tuning is made for).
+    /// The engine restarts by itself when the device reports the new channel count.
+    func setLoopbackChannels(_ count: Int) {
+        do { try LoopbackFormat.setChannels(count) } catch { lastError = "Couldn’t change the speaker layout: \(error.localizedDescription)" }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { self.refreshLoopbackFormat(); self.monitor.refresh() }
     }
 
     func setLoopbackRate(_ rate: Double) {
@@ -684,6 +696,8 @@ final class AppController: ObservableObject {
                 if s.systemTuningActive {
                     lines.append("Rendering: macOS headphone tuning, \(s.tuningDifferences.isEmpty ? "exact" : "NOT exact") (\(s.tuningVerified) values equal to the system files, \(s.tuningDifferences.count) different)")
                     if !s.tuningDifferences.isEmpty { lines.append("Rendering differences: " + s.tuningDifferences.joined(separator: ", ")) }
+                    if s.inputChannels == 16 { lines.append("Layout: 9.1.6 (12 speakers Apple-tuned; wides and top-middle at standard positions)") }
+                    else if s.inputChannels == 12 { lines.append("Layout: 7.1.4 (all 12 speakers Apple-tuned)") }
                 } else {
                     lines.append("Rendering: dry (virtual speakers, no room)")
                 }

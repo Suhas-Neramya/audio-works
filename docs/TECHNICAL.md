@@ -35,6 +35,20 @@ There is no output limiter: very hot masters can exceed full scale after the 3D 
   default is 16 in / 16 out with an explicit L R C LFE Ls Rs Rls Rrs Lw Rw Vhl Vhr Ltm Rtm Ltr Rtr
   (Atmos 9.1.6) layout. The `atmos714` preset (`Driver/configure-identity.sh`) gives the earlier
   12 in / 12 out with an explicit L R C LFE Ls Rs Rls Rrs Vhl Vhr Ltr Rtr layout.
+- **Switchable layout (driver 1.3.0, build 4).** The default identity offers its stream formats at both
+  16 channels (9.1.6) and 12 channels (7.1.4). Setting a 12- or 16-channel physical format asks the HAL
+  for a device configuration change (the channel count travels in bits 40..47 of the change action),
+  the preferred channel layout follows, and the driver stores the choice. The app exposes this as
+  **Settings → Audio Works output → Speaker layout** and restarts its engine when the device reports
+  the new channel count. Identities with `SBOutputChannels` or `SBChannelLabels` keep a fixed layout.
+  Verified on this Mac: after switching, Apple Music delivered a 12-channel bed and the app showed
+  *Dolby Atmos · 7.1.4* with 0 underruns.
+- **Why 7.1.4 is offered.** Apple's headphone presets
+  (`/System/Library/Audio/Tunings/Generic/AU/aumx-3dem-appl-headphone-*-multichannel.aupreset`) set
+  positions only for the 12 speakers of 7.1.4 (plus mono and a second LFE). In 9.1.6 the wides and
+  top-middle speakers have no entry and keep the standard layout positions. The speaker maps draw the
+  tuned positions while the tuning is active: L/R ±36° and C at −10° elevation, Ls/Rs ±110°,
+  Rls/Rrs ±155°, Vhl/Vhr ±40° and Ltr/Rtr ±150° at 30° elevation.
 - A 12-channel test file arrived channel-exact through the loopback, with 0 underruns.
 - **Apple Music, Dolby Atmos = Automatic**, playing an Atmos track to the 12-channel Audio Works (now the `atmos714` preset): the centre, LFE,
   surround **and height** channels were populated, so this is a real decoded 7.1.4 Atmos bed. It was
@@ -151,8 +165,8 @@ sbctl engine selftest|tone|tap|loopback ...   renderer tests (see `sbctl engine 
 
 ## Layout
 
-- `Driver/`: AudioServerPlugIn (C) 9.1.6 loopback (16 ch; 7.1.4 via the `atmos714` preset) with
-  volume/mute, configurable identity, and a harness with 115+ checks (`Driver/tests/run.sh`).
+- `Driver/`: AudioServerPlugIn (C) 9.1.6 loopback (16 ch, switchable to 7.1.4 at runtime) with
+  volume/mute, configurable identity, and a harness with about 150 checks (`Driver/tests/run.sh`).
 - `Sources/SpatialBridgeCore/`: Core Audio helpers, device monitor, headphone classifier, native
   aggregate route, driver installer, and `Engine/` (AUSpatialMixer renderer: loopback, tap and test
   sources).

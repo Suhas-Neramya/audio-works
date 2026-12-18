@@ -137,7 +137,7 @@ struct SetupChecklist: View {
         let items: [(ok: Bool, text: String, action: String?, run: () -> Void)] = [
             (c.driverState == .active && !c.driverUpdateAvailable,
              c.driverState != .active ? "Install the Audio Works output (admin password)"
-                : c.driverUpdateAvailable ? "Update the Audio Works output (bit-perfect Atmos at any volume)" : "Audio Works output installed",
+                : c.driverUpdateAvailable ? "Update the Audio Works output (adds the Apple-tuned 7.1.4 layout)" : "Audio Works output installed",
              c.driverState != .active ? "Install" : c.driverUpdateAvailable ? "Update" : nil, { c.installDriver() }),
             (!usesAtmosPath || selected, selected ? "“Audio Works” is the Sound output" : "Select “Audio Works” as the Sound output", (usesAtmosPath && !selected && c.driverState == .active) ? "Select" : nil, { c.selectSpatialBridgeOutput() }),
             (c.musicAtmosSetting == .automatic, c.musicAtmosSetting == .automatic ? "Apple Music Dolby Atmos: Automatic" : "Apple Music Dolby Atmos is \(c.musicAtmosSetting.label) — set it to Automatic", c.musicAtmosSetting == .automatic ? nil : "Fix", { c.setMusicAtmosAutomatic() }),
@@ -574,7 +574,7 @@ struct MenuBarView: View {
         if c.driverState != .active {
             WarningRow(text: "Audio Works output not installed", action: "Install") { c.installDriver() }
         } else if c.driverUpdateAvailable {
-            WarningRow(text: "Audio Works output update: bit-perfect Atmos at any volume", action: "Update") { c.installDriver() }
+            WarningRow(text: "Audio Works output update: adds the Apple-tuned 7.1.4 layout", action: "Update") { c.installDriver() }
         } else if (c.activeHeadphones != nil || c.multiOutputActive), c.route != .off, c.route != .native,
                   c.defaultOutputUID != SpatialBridgeIDs.loopbackDeviceUID, c.route != .stereoEngine {
             WarningRow(text: "Sound output isn’t Audio Works", action: "Select") { c.selectSpatialBridgeOutput() }
@@ -717,8 +717,8 @@ struct NowPlayingCard: View {
                         viewToggle
                     }
                     SpeakerScene3D(labels: labels, levels: status?.channelLevels ?? [], active: status != nil,
-                                   solo: c.soloChannel, onSelect: status == nil ? nil : { c.toggleSolo($0) })
-                        .frame(height: 320)
+                                   tuned: status?.systemTuningActive ?? false, solo: c.soloChannel, onSelect: status == nil ? nil : { c.toggleSolo($0) })
+                        .frame(height: 360)
                         .frame(maxWidth: .infinity)
                         .clipShape(RoundedRectangle(cornerRadius: 10))
                         .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.white.opacity(0.06)))
@@ -730,14 +730,35 @@ struct NowPlayingCard: View {
                                 .allowsHitTesting(false)
                         }
                 }
+            } else if allows3D {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .top) {
+                        info
+                        Spacer(minLength: 8)
+                        viewToggle
+                    }
+                    SpeakerMap(labels: labels, levels: status?.channelLevels ?? [], active: status != nil,
+                               tuned: status?.systemTuningActive ?? false, stage: true, solo: c.soloChannel,
+                               onSelect: status == nil ? nil : { c.toggleSolo($0) })
+                        .frame(height: 360)
+                        .frame(maxWidth: .infinity)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.white.opacity(0.06)))
+                        .overlay(alignment: .bottomLeading) {
+                            Text(status == nil ? "Seen from above · front is at the top"
+                                 : "Click a speaker to hear it alone · seen from above, front at the top")
+                                .font(.system(size: 10)).foregroundStyle(Color.white.opacity(0.35))
+                                .padding(10)
+                                .allowsHitTesting(false)
+                        }
+                }
             } else {
                 HStack(alignment: .center, spacing: 16) {
                     SpeakerMap(labels: labels, levels: status?.channelLevels ?? [], active: status != nil,
-                               solo: c.soloChannel, onSelect: status == nil ? nil : { c.toggleSolo($0) })
+                               tuned: status?.systemTuningActive ?? false, solo: c.soloChannel, onSelect: status == nil ? nil : { c.toggleSolo($0) })
                         .frame(width: 132, height: 144)
                     info
                     Spacer(minLength: 0)
-                    if allows3D { viewToggle.frame(maxHeight: .infinity, alignment: .top) }
                 }
             }
         }
@@ -834,14 +855,41 @@ struct SpeakerMap: View {
     let labels: [String]
     let levels: [Float]
     let active: Bool
+    /// The Apple headphone tuning is active: show its speaker positions.
+    var tuned = false
+    /// Large map on its own dark stage, with speaker names (main window). Off: the compact map
+    /// that sits on the menu's own background.
+    var stage = false
     /// Isolated channel: drawn highlighted, the others dimmed.
     var solo: Int? = nil
     /// Click on a speaker (its index) or on empty space (nil). No handler: not clickable.
     var onSelect: ((Int?) -> Void)? = nil
 
-    /// Where the engine renders each channel (SESpeakerLayout.forLabels): the views show the real
-    /// virtual-speaker positions: side / rear surrounds at ±110° / ±150° in every layout.
-    static func position(_ label: String, wides: Bool = true) -> (az: Double, el: Double)? {
+    /// Where Apple's headphone tuning puts the speakers it covers (the 7.1.4 set), read from
+    /// aumx-3dem-appl-headphone-general-multichannel.aupreset. Speakers it does not list (wides,
+    /// top-middle) stay at the standard positions below.
+    static func tunedPosition(_ label: String) -> (az: Double, el: Double)? {
+        switch label {
+        case "C": return (0, -10)
+        case "L": return (-36, -10)
+        case "R": return (36, -10)
+        case "Ls": return (-110, 0)
+        case "Rs": return (110, 0)
+        case "Rls": return (-155, 0)
+        case "Rrs": return (155, 0)
+        case "Vhl": return (-40, 30)
+        case "Vhr": return (40, 30)
+        case "Ltr": return (-150, 30)
+        case "Rtr": return (150, 30)
+        default: return nil
+        }
+    }
+
+    /// Where the engine renders each channel: the views show the real virtual-speaker positions.
+    /// `tuned`: the Apple headphone tuning is active, so its positions apply; otherwise the plain
+    /// layout (SESpeakerLayout.forLabels, side / rear surrounds at ±110° / ±150°).
+    static func position(_ label: String, wides: Bool = true, tuned: Bool = false) -> (az: Double, el: Double)? {
+        if tuned, let p = tunedPosition(label) { return p }
         let side: Double = 110, rear: Double = 150
         switch label {
         case "C": return (0, 0)
@@ -877,95 +925,159 @@ struct SpeakerMap: View {
         return CGFloat(max(0, min(1, (db + 60) / 48)))
     }
 
-    private struct Spot { let index: Int; let label: String; let rect: CGRect; let kind: Kind; enum Kind { case floor, height, lfe } }
+    private struct Spot {
+        let index: Int; let label: String; let rect: CGRect; let kind: Kind
+        /// Unit vector from the listener to the speaker (zero for one straight overhead and the LFE).
+        var out = CGVector(dx: 0, dy: -1)
+        enum Kind { case floor, height, lfe }
+    }
 
     private static func hit(_ spots: [Spot], at pt: CGPoint) -> Int? {
         var best: Int?
         var bestDistance = CGFloat.greatestFiniteMagnitude
         for spot in spots {
             let d = hypot(spot.rect.midX - pt.x, spot.rect.midY - pt.y)
-            let inside = spot.kind == .lfe ? spot.rect.insetBy(dx: -2, dy: -8).contains(pt) : d < 11
+            let inside = spot.kind == .lfe ? spot.rect.insetBy(dx: -2, dy: -8).contains(pt) : d < spot.rect.width / 2 + 5
             if inside && d < bestDistance { best = spot.index; bestDistance = d }
         }
         return best
     }
 
-    private struct Geometry { let center: CGPoint; let outer: CGFloat; let inner: CGFloat; let spots: [Spot] }
+    private struct Geometry { let center: CGPoint; let outer: CGFloat; let rings: [CGFloat]; let spots: [Spot] }
 
+    /// The channels drawn: the engine's, or the 9.1.6 set on the idle stage (as in the 3D room).
+    private var shown: [String] { labels.isEmpty && stage ? EngineMeters.labels916 : labels }
+
+    /// A polar chart seen from above: the angle around the listener is the speaker's azimuth and the
+    /// distance from the middle is its elevation (ear level on the outer ring, straight overhead in
+    /// the middle), so 30° up sits a third of the way in and 45° halfway.
     private func geometry(_ size: CGSize) -> Geometry {
-        let lfeSpace: CGFloat = labels.contains("LFE") ? 12 : 0
-        let center = CGPoint(x: size.width / 2, y: (size.height - lfeSpace) / 2)
-        let outer = min(size.width, size.height - lfeSpace) / 2 - 9
-        let inner = outer * 0.52
+        let shown = self.shown
+        let lfeSpace: CGFloat = shown.contains("LFE") ? (stage ? 34 : 12) : 0
+        let margin: CGFloat = stage ? 40 : 9
+        let center = CGPoint(x: size.width / 2, y: (size.height - lfeSpace) / 2 + (stage ? 4 : 0))
+        let outer = min(size.width, size.height - lfeSpace) / 2 - margin
         var spots: [Spot] = []
-        let wides = labels.contains("Lw") || labels.contains("Rw")
-        for (i, label) in labels.enumerated() {
+        var elevations = Set<Int>()
+        let wides = shown.contains("Lw") || shown.contains("Rw")
+        for (i, label) in shown.enumerated() {
             if label == "LFE" || label == "LFE2" {
-                let total = outer * 1.1
-                let two = labels.contains("LFE2")
+                let total = stage ? outer * 0.8 : outer * 1.1
+                let two = shown.contains("LFE2")
                 let w = two ? total / 2 - 2 : total
                 let x = center.x - total / 2 + (label == "LFE2" ? total / 2 + 2 : 0)
-                spots.append(Spot(index: i, label: label, rect: CGRect(x: x, y: size.height - 5, width: w, height: 4), kind: .lfe))
+                let h: CGFloat = stage ? 5 : 4
+                spots.append(Spot(index: i, label: label, rect: CGRect(x: x, y: size.height - (stage ? 30 : 5), width: w, height: h), kind: .lfe))
                 continue
             }
-            guard let p = Self.position(label, wides: wides) else { continue }
-            let height = p.el > 0
-            let radius = p.el >= 80 ? 0 : (height ? inner : outer)
+            guard let p = Self.position(label, wides: wides, tuned: tuned) else { continue }
+            let height = p.el > 0.5
+            if height && p.el < 80 { elevations.insert(Int(p.el.rounded())) }
+            let radius = outer * (1 - CGFloat(min(max(p.el, 0), 90)) / 90)
             let a = p.az * .pi / 180
+            let dir = p.el >= 80 ? CGVector(dx: 0, dy: -1) : CGVector(dx: sin(a), dy: -cos(a))
             let pt = CGPoint(x: center.x + radius * sin(a), y: center.y - radius * cos(a))
-            let R: CGFloat = height ? 5.5 : 6.5
+            let R: CGFloat = stage ? (height ? 11 : 13) : (height ? 5.5 : 6.5)
             spots.append(Spot(index: i, label: label, rect: CGRect(x: pt.x - R, y: pt.y - R, width: 2 * R, height: 2 * R),
-                              kind: height ? .height : .floor))
+                              kind: height ? .height : .floor, out: dir))
         }
-        return Geometry(center: center, outer: outer, inner: inner, spots: spots)
+        let rings = [outer] + elevations.sorted().map { outer * (1 - CGFloat($0) / 90) }
+        return Geometry(center: center, outer: outer, rings: rings, spots: spots)
     }
 
     var body: some View {
         GeometryReader { proxy in
             let g = geometry(proxy.size)
             Canvas { ctx, size in
-                let fill = Color.accentColor
+                // On the stage everything is drawn in one light blue on near-black, like the 3D
+                // room; the compact map follows the system colours of the menu it sits in.
+                let glow = stage ? Color(red: 0.40, green: 0.74, blue: 1.0) : Color.accentColor
+                let bright = stage ? Color(red: 0.80, green: 0.94, blue: 1.0) : Color.accentColor
+                let line = stage ? glow : Color.primary
+                let backing = stage ? Color(red: 0.016, green: 0.02, blue: 0.03) : Color(nsColor: .windowBackgroundColor).opacity(0.9)
                 let soloTint = Color.yellow
-                let line = Color.primary
                 let center = g.center
 
-                for r in [g.outer, g.inner] {
-                    ctx.stroke(Path(ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: 2 * r, height: 2 * r)),
-                               with: .color(line.opacity(0.10)), lineWidth: 1)
+                if stage {
+                    ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(backing))
+                    ctx.fill(Path(ellipseIn: CGRect(x: center.x - g.outer * 1.5, y: center.y - g.outer * 1.5, width: g.outer * 3, height: g.outer * 3)),
+                             with: .radialGradient(Gradient(colors: [Color(red: 0.10, green: 0.44, blue: 0.95).opacity(0.22), .clear]),
+                                                   center: center, startRadius: 0, endRadius: g.outer * 1.5))
                 }
-                // Listener (head + nose pointing to the front)
-                ctx.fill(Path(ellipseIn: CGRect(x: center.x - 5, y: center.y - 5, width: 10, height: 10)), with: .color(line.opacity(0.35)))
+                for (k, r) in g.rings.enumerated() {
+                    ctx.stroke(Path(ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: 2 * r, height: 2 * r)),
+                               with: .color(line.opacity(stage ? (k == 0 ? 0.22 : 0.13) : 0.10)), lineWidth: 1)
+                }
+
+                // Listener: head, nose toward the front (top) and, on the stage, headphones.
+                let head: CGFloat = stage ? 9 : 5
+                let skin = stage ? Color(white: 0.24) : Color.primary.opacity(0.35)
                 var nose = Path()
-                nose.move(to: CGPoint(x: center.x - 2.5, y: center.y - 4)); nose.addLine(to: CGPoint(x: center.x, y: center.y - 8.5)); nose.addLine(to: CGPoint(x: center.x + 2.5, y: center.y - 4))
-                ctx.fill(nose, with: .color(line.opacity(0.35)))
+                nose.move(to: CGPoint(x: center.x - head * 0.5, y: center.y - head * 0.8))
+                nose.addLine(to: CGPoint(x: center.x, y: center.y - head * 1.7))
+                nose.addLine(to: CGPoint(x: center.x + head * 0.5, y: center.y - head * 0.8))
+                ctx.fill(nose, with: .color(skin))
+                ctx.fill(Path(ellipseIn: CGRect(x: center.x - head, y: center.y - head, width: 2 * head, height: 2 * head)), with: .color(skin))
+                if stage {
+                    for side: CGFloat in [-1, 1] {
+                        let cup = CGRect(x: center.x + side * (head + 1.5) - 2, y: center.y - 5, width: 4, height: 10)
+                        ctx.fill(Path(roundedRect: cup, cornerRadius: 2), with: .color(glow.opacity(active ? 0.95 : 0.5)))
+                    }
+                }
 
                 for spot in g.spots {
                     let isSolo = solo == spot.index
                     let muted = solo != nil && !isSolo
                     let t = active && !muted && spot.index < levels.count ? Self.amount(levels[spot.index]) : 0
                     let on = t > 0.02
-                    let tint = isSolo ? soloTint : fill
+                    let tint = isSolo ? soloTint : glow
                     var layer = ctx
                     if muted { layer.opacity = 0.35 }
 
                     if spot.kind == .lfe {
                         let rect = spot.rect
-                        layer.stroke(Path(roundedRect: rect, cornerRadius: 2), with: .color(isSolo ? soloTint : line.opacity(on ? 0.5 : 0.25)), lineWidth: 1)
-                        if on { layer.fill(Path(roundedRect: CGRect(x: rect.minX, y: rect.minY, width: rect.width * t, height: 4), cornerRadius: 2), with: .color(tint)) }
+                        let r = rect.height / 2
+                        layer.stroke(Path(roundedRect: rect, cornerRadius: r), with: .color(isSolo ? soloTint : line.opacity(on ? 0.6 : (stage ? 0.4 : 0.25))), lineWidth: 1)
+                        if on { layer.fill(Path(roundedRect: CGRect(x: rect.minX, y: rect.minY, width: rect.width * t, height: rect.height), cornerRadius: r), with: .color(tint)) }
+                        if stage {
+                            layer.draw(Text(spot.label).font(.system(size: 10.5, weight: on ? .bold : .medium))
+                                        .foregroundColor(isSolo ? soloTint : .white.opacity(on ? 1 : 0.5)),
+                                       at: CGPoint(x: rect.midX, y: rect.maxY + 10))
+                        }
                         continue
                     }
                     let R = spot.rect.width / 2
                     let pt = CGPoint(x: spot.rect.midX, y: spot.rect.midY)
-                    func shape(_ r: CGFloat) -> Path {
-                        let rect = CGRect(x: pt.x - r, y: pt.y - r, width: 2 * r, height: 2 * r)
-                        return spot.kind == .height ? Path(roundedRect: rect, cornerRadius: r * 0.35) : Path(ellipseIn: rect)
+                    func circle(_ r: CGFloat) -> Path { Path(ellipseIn: CGRect(x: pt.x - r, y: pt.y - r, width: 2 * r, height: 2 * r)) }
+
+                    // Backing so the source reads against the guide rings.
+                    layer.fill(circle(R), with: .color(backing))
+                    if stage {
+                        // A wide ring with a smaller one inside and light between them; while the
+                        // channel plays they brighten, glow and push a halo outward with the level.
+                        var lit = layer
+                        if on { lit.addFilter(.shadow(color: tint.opacity(0.9), radius: 3 + 7 * t)) }
+                        lit.fill(circle(R), with: .radialGradient(Gradient(colors: [tint.opacity(0.06 + 0.3 * t), tint.opacity(0.16 + 0.5 * t)]),
+                                                                  center: pt, startRadius: 0, endRadius: R))
+                        let stroke = isSolo ? soloTint : (on ? bright : glow.opacity(0.55))
+                        lit.stroke(circle(R), with: .color(stroke), lineWidth: on || isSolo ? 2 : 1.5)
+                        lit.stroke(circle(R * 0.5), with: .color(stroke.opacity(on ? 1 : 0.8)), lineWidth: on || isSolo ? 1.5 : 1.1)
+                        if on { layer.stroke(circle(R + 3 + 8 * t), with: .color(tint.opacity(0.4 * t)), lineWidth: 1) }
+                        if isSolo { layer.stroke(circle(R + 4), with: .color(soloTint.opacity(0.6)), lineWidth: 1) }
+                        // Name beside the source: outside the ring for ear-level speakers, toward the
+                        // listener for height speakers (so it never lands on the speaker below it).
+                        let off = (spot.kind == .height && spot.rect.midX != center.x ? -1 : 1) * (R + 11)
+                        layer.draw(Text(spot.label).font(.system(size: 10.5, weight: on ? .bold : .medium))
+                                    .foregroundColor(isSolo ? soloTint : .white.opacity(on ? 1 : 0.5)),
+                                   at: CGPoint(x: pt.x + spot.out.dx * off, y: pt.y + spot.out.dy * off))
+                    } else {
+                        if isSolo { layer.stroke(circle(R + 3), with: .color(soloTint.opacity(0.55)), lineWidth: 1) }
+                        // Level fill grows from the centre; height speakers carry a second, inner ring.
+                        if on { layer.fill(circle(max(1.5, R * t)), with: .color(tint)) }
+                        let stroke = isSolo ? soloTint : (on ? glow : line.opacity(0.3))
+                        layer.stroke(circle(R), with: .color(stroke), lineWidth: on || isSolo ? 1.3 : 1)
+                        if spot.kind == .height && !on { layer.stroke(circle(R * 0.45), with: .color(stroke), lineWidth: 0.8) }
                     }
-                    if isSolo { layer.stroke(shape(R + 3), with: .color(soloTint.opacity(0.55)), lineWidth: 1) }
-                    // Backing so the meter reads against the rings
-                    layer.fill(shape(R), with: .color(Color(nsColor: .windowBackgroundColor).opacity(0.9)))
-                    // Level fill grows from the centre
-                    if on { layer.fill(shape(max(1.5, R * t)), with: .color(tint)) }
-                    layer.stroke(shape(R), with: .color(isSolo ? soloTint : (on ? fill : line.opacity(0.3))), lineWidth: on || isSolo ? 1.3 : 1)
                 }
             }
             .contentShape(Rectangle())
@@ -976,7 +1088,7 @@ struct SpeakerMap: View {
             .help(onSelect == nil ? "" : "Click a speaker to hear it on its own; click it again to hear all")
         }
         .animation(.linear(duration: 0.1), value: levels)
-        .accessibilityLabel("Speaker map with \(labels.count) channels")
+        .accessibilityLabel("Speaker map with \(shown.count) channels")
     }
 }
 

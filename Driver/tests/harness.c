@@ -270,13 +270,19 @@ static void RunIdentityChecks(const Identity* id)
         GetProp(streams[i], kAudioStreamPropertyVirtualFormat, kAudioObjectPropertyScopeGlobal, 0, NULL, &sz, &vf);
         sz = sizeof(pf);
         GetProp(streams[i], kAudioStreamPropertyPhysicalFormat, kAudioObjectPropertyScopeGlobal, 0, NULL, &sz, &pf);
-        AudioStreamRangedDescription rd[32]; sz = sizeof(rd);
+        AudioStreamRangedDescription rd[64]; sz = sizeof(rd);
         GetProp(streams[i], kAudioStreamPropertyAvailablePhysicalFormats, kAudioObjectPropertyScopeGlobal, 0, NULL, &sz, rd);
+        /* Only the default identity offers a second layout (7.1.4 after 9.1.6); presets are fixed. */
+        bool switchable = strcmp(id->preset, "default") == 0;
+        UInt32 entries = switchable ? 48 : 24;
         bool ok = vf.mChannelsPerFrame == N && pf.mChannelsPerFrame == N && vf.mBytesPerFrame == N * 4 &&
-                  vf.mBytesPerPacket == N * 4 && sz == 24 * sizeof(AudioStreamRangedDescription);
-        for (UInt32 k = 0; ok && k < 24; k++)
-            ok = rd[k].mFormat.mChannelsPerFrame == N && rd[k].mFormat.mBytesPerFrame == N * (rd[k].mFormat.mBitsPerChannel / 8);
-        CHECK(ok, "%s stream: %u channels (virtual, physical, all available formats)", i == 0 ? "input" : "output", vf.mChannelsPerFrame);
+                  vf.mBytesPerPacket == N * 4 && sz == entries * sizeof(AudioStreamRangedDescription);
+        for (UInt32 k = 0; ok && k < entries; k++) {
+            UInt32 want = k < 24 ? N : 12;
+            ok = rd[k].mFormat.mChannelsPerFrame == want && rd[k].mFormat.mBytesPerFrame == want * (rd[k].mFormat.mBitsPerChannel / 8);
+        }
+        CHECK(ok, "%s stream: %u channels (virtual, physical, available formats: %u entries%s)", i == 0 ? "input" : "output",
+              vf.mChannelsPerFrame, (unsigned)(sz / sizeof(AudioStreamRangedDescription)), switchable ? ", second half 12 ch" : ", fixed layout");
     }
 
     /* layout = first N of the 7.1.4 descriptions, or the 9.1.6 descriptions for 16 channels */
@@ -361,7 +367,9 @@ static void RunIdentityChecks(const Identity* id)
         CHECK(err == kAudioHardwareBadPropertySizeError, "malformed translation (NULL input) -> bad size, no crash");
     }
 
-    /* formats: N-channel accepted, other channel counts rejected */
+    /* formats: N-channel accepted, other channel counts rejected (the default identity also
+       accepts 12 channels: its layout is switchable, covered by the [Layout switch] section) */
+    bool layoutSwitchable = strcmp(id->preset, "default") == 0;
     {
         static const UInt32 wrong[] = { 1, 2, 6, 8, 12, 14, 16, 22, 24, 32, 33 };
         AudioStreamBasicDescription f; sz = sizeof(f);
@@ -370,6 +378,7 @@ static void RunIdentityChecks(const Identity* id)
         char list[96] = "";
         for (size_t k = 0; k < sizeof(wrong) / sizeof(wrong[0]); k++) {
             if (wrong[k] == N) continue;
+            if (layoutSwitchable && wrong[k] == 12) continue;
             AudioStreamBasicDescription w = f;
             w.mChannelsPerFrame = wrong[k]; w.mBytesPerFrame = w.mBytesPerPacket = wrong[k] * 4;
             AudioObjectID ss[2] = { kOutStream, kInStream };
@@ -388,8 +397,10 @@ static void RunIdentityChecks(const Identity* id)
         GetProp(kOutStream, kAudioStreamPropertyVirtualFormat, kAudioObjectPropertyScopeGlobal, 0, NULL, &sz, &f);
         AudioStreamBasicDescription f12 = f;
         f12.mChannelsPerFrame = 12; f12.mBytesPerFrame = f12.mBytesPerPacket = 48;
-        err = SetProp(kOutStream, kAudioStreamPropertyVirtualFormat, sizeof(f12), &f12);
-        CHECK(err == kAudioDeviceUnsupportedFormatError, "12-channel format rejected on %u-channel device", N);
+        if (!layoutSwitchable) {
+            err = SetProp(kOutStream, kAudioStreamPropertyVirtualFormat, sizeof(f12), &f12);
+            CHECK(err == kAudioDeviceUnsupportedFormatError, "12-channel format rejected on %u-channel device (fixed layout)", N);
+        }
         gPerformMode = kModeSynchronous;
         f.mSampleRate = 96000;
         err = SetProp(kOutStream, kAudioStreamPropertyVirtualFormat, sizeof(f), &f);
@@ -605,26 +616,28 @@ int main(int argc, char** argv)
             }
             CHECK(ok, "%s stream virtual+physical format: %u ch, 32-bit float, packed, interleaved, 48000 Hz", nm, f[0].mChannelsPerFrame);
 
-            AudioStreamRangedDescription rd[32]; sz = sizeof(rd);
+            AudioStreamRangedDescription rd[64]; sz = sizeof(rd);
             err = GetProp(streams[i], kAudioStreamPropertyAvailablePhysicalFormats, kAudioObjectPropertyScopeGlobal, 0, NULL, &sz, rd);
-            /* 6 rates x {float32, int32, int24, int16}, highest quality first within each rate */
-            bool pok = (err == 0 && sz == 24 * sizeof(AudioStreamRangedDescription));
+            /* per layout (9.1.6 then 7.1.4): 6 rates x {float32, int32, int24, int16}, highest quality first within each rate */
+            bool pok = (err == 0 && sz == 48 * sizeof(AudioStreamRangedDescription));
             static const UInt32 bits[4] = { 32, 32, 24, 16 };
             static const Float64 rates[6] = { 44100, 48000, 88200, 96000, 176400, 192000 };
-            for (UInt32 k = 0; pok && k < 24; k++) {
+            for (UInt32 k = 0; pok && k < 48; k++) {
                 const AudioStreamBasicDescription* d = &rd[k].mFormat;
+                UInt32 j = k % 24, ch = k < 24 ? kCh : 12;
                 bool isFloat = (d->mFormatFlags & kAudioFormatFlagIsFloat) != 0;
-                pok = d->mSampleRate == rates[k / 4] && rd[k].mSampleRateRange.mMinimum == rates[k / 4] &&
-                      d->mBitsPerChannel == bits[k % 4] && isFloat == (k % 4 == 0) &&
+                pok = d->mSampleRate == rates[j / 4] && rd[k].mSampleRateRange.mMinimum == rates[j / 4] &&
+                      d->mBitsPerChannel == bits[j % 4] && isFloat == (j % 4 == 0) &&
                       (isFloat || (d->mFormatFlags & kAudioFormatFlagIsSignedInteger)) &&
-                      (d->mFormatFlags & kAudioFormatFlagIsPacked) && d->mBytesPerFrame == kCh * bits[k % 4] / 8;
+                      (d->mFormatFlags & kAudioFormatFlagIsPacked) && d->mChannelsPerFrame == ch && d->mBytesPerFrame == ch * bits[j % 4] / 8;
             }
-            CHECK(pok, "%s stream AvailablePhysicalFormats = 6 rates x {32f, 32i, 24i, 16i} (%u entries)", nm, (unsigned)(sz / sizeof(AudioStreamRangedDescription)));
+            CHECK(pok, "%s stream AvailablePhysicalFormats = {16 ch, 12 ch} x 6 rates x {32f, 32i, 24i, 16i} (%u entries)", nm, (unsigned)(sz / sizeof(AudioStreamRangedDescription)));
             sz = sizeof(rd);
             err = GetProp(streams[i], kAudioStreamPropertyAvailableVirtualFormats, kAudioObjectPropertyScopeGlobal, 0, NULL, &sz, rd);
-            bool vok = (err == 0 && sz == 6 * sizeof(AudioStreamRangedDescription));
-            for (UInt32 k = 0; vok && k < 6; k++) vok = (rd[k].mFormat.mFormatFlags & kAudioFormatFlagIsFloat) && rd[k].mFormat.mBitsPerChannel == 32;
-            CHECK(vok, "%s stream AvailableVirtualFormats = 6 rates, all 32-bit float (%u entries)", nm, (unsigned)(sz / sizeof(AudioStreamRangedDescription)));
+            bool vok = (err == 0 && sz == 12 * sizeof(AudioStreamRangedDescription));
+            for (UInt32 k = 0; vok && k < 12; k++)
+                vok = (rd[k].mFormat.mFormatFlags & kAudioFormatFlagIsFloat) && rd[k].mFormat.mBitsPerChannel == 32 && rd[k].mFormat.mChannelsPerFrame == (k < 6 ? kCh : 12u);
+            CHECK(vok, "%s stream AvailableVirtualFormats = {16 ch, 12 ch} x 6 rates, all 32-bit float (%u entries)", nm, (unsigned)(sz / sizeof(AudioStreamRangedDescription)));
         }
     }
 
@@ -1001,6 +1014,118 @@ int main(int argc, char** argv)
         CHECK(err == 0 && ReadNominalRate() == 48000.0 && (pf.mFormatFlags & kAudioFormatFlagIsFloat) && pf.mBitsPerChannel == 32,
               "restored 32-bit float @ %.0f", ReadNominalRate());
         CHECK(gStorageWrites > 0, "settings persisted through host WriteToStorage (%d writes)", gStorageWrites);
+    }
+
+    /* ---------- 10. Layout switch: 9.1.6 (16 ch) <-> 7.1.4 (12 ch) ---------- */
+    printf("\n[Layout switch]\n");
+    {
+        static const AudioChannelLabel want714[12] = {
+            kAudioChannelLabel_Left, kAudioChannelLabel_Right, kAudioChannelLabel_Center, kAudioChannelLabel_LFEScreen,
+            kAudioChannelLabel_LeftSurround, kAudioChannelLabel_RightSurround, kAudioChannelLabel_RearSurroundLeft, kAudioChannelLabel_RearSurroundRight,
+            kAudioChannelLabel_VerticalHeightLeft, kAudioChannelLabel_VerticalHeightRight, kAudioChannelLabel_LeftTopRear, kAudioChannelLabel_RightTopRear };
+        AudioStreamBasicDescription f; UInt32 sz = sizeof(f);
+        GetProp(kOutStream, kAudioStreamPropertyPhysicalFormat, kAudioObjectPropertyScopeGlobal, 0, NULL, &sz, &f);
+        CHECK(f.mChannelsPerFrame == kCh && f.mSampleRate == 48000.0, "starts at %u ch @ %.0f", f.mChannelsPerFrame, f.mSampleRate);
+
+        /* deferred: 12-channel physical format -> action carries the channel count in bits 40..47 */
+        gPerformMode = kModeDeferred;
+        gHasPending = false;
+        AudioStreamBasicDescription f12 = f;
+        f12.mChannelsPerFrame = 12; f12.mBytesPerFrame = f12.mBytesPerPacket = 12 * 4;
+        err = SetProp(kOutStream, kAudioStreamPropertyPhysicalFormat, sizeof(f12), &f12);
+        CHECK(err == 0 && gHasPending && gPendingAction == (48000ull | (12ull << 40)),
+              "set physical 12 ch (deferred): action = 0x%llx", (unsigned long long)gPendingAction);
+        /* nothing changes until the host performs it */
+        sz = sizeof(f);
+        GetProp(kOutStream, kAudioStreamPropertyPhysicalFormat, kAudioObjectPropertyScopeGlobal, 0, NULL, &sz, &f);
+        CHECK(f.mChannelsPerFrame == kCh, "still %u ch before the host performs the change", f.mChannelsPerFrame);
+
+        /* audio written in 9.1.6 must not come back after the switch */
+        (*gDriver)->StartIO(gDriver, kDevice, 1);
+        Float32 loud[8 * kCh];
+        for (UInt32 i = 0; i < 8 * kCh; i++) loud[i] = (i & 1) ? -0.8f : 0.8f;
+        DoOp(kAudioServerPlugInIOOperationWriteMix, kOutStream, 20000, 8, loud);
+        (*gDriver)->StopIO(gDriver, kDevice, 1);
+
+        int writes0 = gStorageWrites;
+        err = (*gDriver)->PerformDeviceConfigurationChange(gDriver, kDevice, gPendingAction, NULL);
+        gHasPending = false;
+        AudioStreamBasicDescription pf, vf, inf; sz = sizeof(pf);
+        GetProp(kOutStream, kAudioStreamPropertyPhysicalFormat, kAudioObjectPropertyScopeGlobal, 0, NULL, &sz, &pf);
+        sz = sizeof(vf);
+        GetProp(kOutStream, kAudioStreamPropertyVirtualFormat, kAudioObjectPropertyScopeGlobal, 0, NULL, &sz, &vf);
+        sz = sizeof(inf);
+        GetProp(kInStream, kAudioStreamPropertyVirtualFormat, kAudioObjectPropertyScopeGlobal, 0, NULL, &sz, &inf);
+        CHECK(err == 0 && pf.mChannelsPerFrame == 12 && vf.mChannelsPerFrame == 12 && inf.mChannelsPerFrame == 12 &&
+              pf.mBytesPerFrame == 48 && inf.mBytesPerFrame == 48 && ReadNominalRate() == 48000.0,
+              "after perform: both streams %u ch, %u bytes/frame, rate %.0f", pf.mChannelsPerFrame, pf.mBytesPerFrame, ReadNominalRate());
+        CHECK(gStorageWrites == writes0 + 1, "channel count persisted (%d write)", gStorageWrites - writes0);
+
+        union { AudioChannelLayout l; UInt8 b[offsetof(AudioChannelLayout, mChannelDescriptions) + 32 * sizeof(AudioChannelDescription)]; } lay;
+        UInt32 lsz = 0;
+        GetSize(kDevice, kAudioDevicePropertyPreferredChannelLayout, kAudioObjectPropertyScopeOutput, &lsz);
+        UInt32 expect = (UInt32)(offsetof(AudioChannelLayout, mChannelDescriptions) + 12 * sizeof(AudioChannelDescription));
+        sz = sizeof(lay);
+        err = GetProp(kDevice, kAudioDevicePropertyPreferredChannelLayout, kAudioObjectPropertyScopeOutput, 0, NULL, &sz, &lay);
+        bool lok = (err == 0 && lsz == expect && sz == expect && lay.l.mNumberChannelDescriptions == 12 &&
+                    lay.l.mChannelLayoutTag == kAudioChannelLayoutTag_UseChannelDescriptions);
+        for (UInt32 i = 0; lok && i < 12; i++) lok = lay.l.mChannelDescriptions[i].mChannelLabel == want714[i];
+        CHECK(lok, "PreferredChannelLayout = Atmos 7.1.4 (12 descriptions: L R C LFE Ls Rs Rls Rrs Vhl Vhr Ltr Rtr)");
+
+        /* 12-channel loopback: bit-exact, exactly 12 channels written, no 9.1.6 leftovers */
+        (*gDriver)->StartIO(gDriver, kDevice, 1);
+        enum { F = 64 };
+        Float32 in12[F * 12], out12[F * 12 + 8];
+        for (UInt32 i = 0; i < F * 12; i++) in12[i] = (Float32)(0.001 * (i + 1)) * ((i & 1) ? -1.0f : 1.0f);
+        for (UInt32 i = 0; i < F * 12 + 8; i++) out12[i] = 7.0f;
+        Float32 stale[8 * 12];
+        DoOp(kAudioServerPlugInIOOperationReadInput, kInStream, 20000, 8, stale);
+        CHECK(AllZero(stale, 8 * 12), "audio written in 9.1.6 before the switch does not come back");
+        DoOp(kAudioServerPlugInIOOperationWriteMix, kOutStream, 30000, F, in12);
+        DoOp(kAudioServerPlugInIOOperationReadInput, kInStream, 30000, F, out12);
+        CHECK(memcmp(in12, out12, sizeof(in12)) == 0 && out12[F * 12] == 7.0f,
+              "12-channel loopback bit-exact, wrote exactly 12 channels per frame");
+        (*gDriver)->StopIO(gDriver, kDevice, 1);
+
+        /* the sample rate can change while in 7.1.4 and keeps the layout */
+        gPerformMode = kModeSynchronous;
+        Float64 r = 192000;
+        err = SetProp(kDevice, kAudioDevicePropertyNominalSampleRate, sizeof(r), &r);
+        sz = sizeof(pf);
+        GetProp(kOutStream, kAudioStreamPropertyPhysicalFormat, kAudioObjectPropertyScopeGlobal, 0, NULL, &sz, &pf);
+        CHECK(err == 0 && ReadNominalRate() == 192000.0 && pf.mChannelsPerFrame == 12, "rate change in 7.1.4: %.0f Hz, still %u ch", ReadNominalRate(), pf.mChannelsPerFrame);
+
+        /* unsupported counts and malformed frames are refused */
+        int req = gConfigRequests;
+        AudioStreamBasicDescription bad = pf; bad.mChannelsPerFrame = 8; bad.mBytesPerFrame = bad.mBytesPerPacket = 32;
+        err = SetProp(kOutStream, kAudioStreamPropertyPhysicalFormat, sizeof(bad), &bad);
+        CHECK(err == kAudioDeviceUnsupportedFormatError && gConfigRequests == req, "8-channel format rejected");
+        bad = pf; bad.mChannelsPerFrame = 16;   /* 16 channels but 12-channel frame size */
+        err = SetProp(kOutStream, kAudioStreamPropertyPhysicalFormat, sizeof(bad), &bad);
+        CHECK(err == kAudioDeviceUnsupportedFormatError && gConfigRequests == req, "16 ch with a 12-channel frame size rejected");
+        err = (*gDriver)->PerformDeviceConfigurationChange(gDriver, kDevice, 192000ull | (8ull << 40), NULL);
+        sz = sizeof(pf);
+        GetProp(kOutStream, kAudioStreamPropertyPhysicalFormat, kAudioObjectPropertyScopeGlobal, 0, NULL, &sz, &pf);
+        CHECK(err != 0 && pf.mChannelsPerFrame == 12, "Perform with an unsupported channel count rejected");
+
+        /* back to 9.1.6 @ 48 kHz in one request (virtual format), then a 16-channel round trip */
+        AudioStreamBasicDescription v16 = vf;
+        v16.mSampleRate = 48000; v16.mChannelsPerFrame = kCh; v16.mBytesPerFrame = v16.mBytesPerPacket = kCh * 4;
+        err = SetProp(kInStream, kAudioStreamPropertyVirtualFormat, sizeof(v16), &v16);
+        sz = sizeof(pf);
+        GetProp(kOutStream, kAudioStreamPropertyPhysicalFormat, kAudioObjectPropertyScopeGlobal, 0, NULL, &sz, &pf);
+        CHECK(err == 0 && pf.mChannelsPerFrame == kCh && ReadNominalRate() == 48000.0, "restored %u ch @ %.0f via the virtual format", pf.mChannelsPerFrame, ReadNominalRate());
+        sz = sizeof(lay);
+        err = GetProp(kDevice, kAudioDevicePropertyPreferredChannelLayout, kAudioObjectPropertyScopeOutput, 0, NULL, &sz, &lay);
+        CHECK(err == 0 && lay.l.mNumberChannelDescriptions == kCh && lay.l.mChannelDescriptions[8].mChannelLabel == kAudioChannelLabel_LeftWide,
+              "PreferredChannelLayout back to 9.1.6 (16 descriptions, channel 9 = Lw)");
+        (*gDriver)->StartIO(gDriver, kDevice, 1);
+        Float32 in16[F * kCh], out16[F * kCh];
+        FillSignal(in16, F, 40000);
+        DoOp(kAudioServerPlugInIOOperationWriteMix, kOutStream, 40000, F, in16);
+        DoOp(kAudioServerPlugInIOOperationReadInput, kInStream, 40000, F, out16);
+        CHECK(memcmp(in16, out16, sizeof(in16)) == 0, "16-channel loopback bit-exact after switching back");
+        (*gDriver)->StopIO(gDriver, kDevice, 1);
     }
 
 done:

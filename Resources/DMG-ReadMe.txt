@@ -23,7 +23,8 @@ Requirements: macOS 14.2 or later, on an Apple Silicon or Intel Mac.
 
 3. SET UP (inside the app)
    - Click "Install" for the Audio Works output. macOS asks for your administrator password.
-     This adds a virtual 9.1.6 Dolby Atmos output to the Sound menu.
+     This adds a virtual 9.1.6 Dolby Atmos output to the Sound menu. You can switch it to
+     7.1.4 later in Settings > Audio Works output > Speaker layout.
      System Integrity Protection stays on, and no system files are modified.
    - Allow Microphone access when asked. Audio Works uses it to read its own virtual output
      in real time. Your real microphone is used only while you run Auto-align > Measure.

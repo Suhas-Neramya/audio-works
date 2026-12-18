@@ -16,6 +16,10 @@ speakers at the same time.
   with Apple's own decoder and spatial renderer.
 - **Apple tuning.** Surround and Atmos use the same speaker positions, listening room and bass level that macOS
   uses for its own Spatial Audio. A dry mode without the room is one click away.
+- **Two speaker layouts.** Switch between 9.1.6 (16 speakers) and 7.1.4 (12 speakers, the layout Apple's
+  headphone tuning is made for) from Settings, without reinstalling anything.
+- **3D room.** See every virtual speaker light up around you as it plays, each drawn at the angle it is rendered
+  from. Click a speaker to hear it alone.
 - **Multi-output.** Play to several headphones and speakers at once. Each output has its own volume, EQ and delay
   (up to 10 seconds).
 - **Auto-align.** Lines up all outputs, Bluetooth included, by timing each one with a microphone. You can also
@@ -43,7 +47,7 @@ speakers at the same time.
 5. Choose **Audio Works** as your sound output.
 6. In Apple Music, set **Settings → Playback → Dolby Atmos** to **Automatic**. The app can do this for you.
 
-Play an Atmos track and the app shows **Dolby Atmos · 9.1.6**.
+Play an Atmos track and the app shows **Dolby Atmos · 9.1.6** (or **7.1.4**, if you picked that speaker layout).
 
 ## Privacy
 

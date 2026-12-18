@@ -1,8 +1,8 @@
 import CoreAudio
 import Foundation
 
-/// Sample rate and bit depth of the Audio Works virtual output. The driver offers 44.1–192 kHz and
-/// 16/24/32-bit integer or 32-bit float. Apps always hand Core Audio float32; the bit depth picks what
+/// Sample rate, bit depth and speaker layout of the Audio Works virtual output. The driver offers
+/// 44.1–192 kHz, 16/24/32-bit integer or 32-bit float, and Dolby Atmos 9.1.6 or 7.1.4. Apps always hand Core Audio float32; the bit depth picks what
 /// the device advertises (what Audio MIDI Setup shows and what apps like Apple Music match to the source).
 public enum LoopbackFormat {
     public enum BitDepth: String, CaseIterable, Identifiable, Sendable {
@@ -65,6 +65,37 @@ public enum LoopbackFormat {
                                               of: AudioStreamRangedDescription.self)) ?? []
         let found = Set(list.compactMap { depth(of: $0.mFormat) })
         return BitDepth.allCases.filter(found.contains)
+    }
+
+    /// Channels of the device right now: 16 = Dolby Atmos 9.1.6, 12 = 7.1.4 (0 when not installed).
+    public static var channels: Int {
+        let id = deviceID
+        guard id != kAudioObjectUnknown, let s = outputStream(id), let f = physicalFormat(s) else { return 0 }
+        return Int(f.mChannelsPerFrame)
+    }
+
+    /// Channel counts the installed driver can switch between (one entry for a driver older than v4).
+    public static var availableChannelCounts: [Int] {
+        let id = deviceID
+        guard id != kAudioObjectUnknown, let s = outputStream(id) else { return [] }
+        let list = (try? AudioObject.getArray(s, AudioObjectPropertyAddress(kAudioStreamPropertyAvailablePhysicalFormats),
+                                              of: AudioStreamRangedDescription.self)) ?? []
+        return Array(Set(list.map { Int($0.mFormat.mChannelsPerFrame) })).sorted(by: >)
+    }
+
+    /// Switches the device between 9.1.6 (16) and 7.1.4 (12), keeping sample rate and bit depth.
+    /// The driver remembers the choice across restarts.
+    public static func setChannels(_ count: Int) throws {
+        let id = deviceID
+        guard id != kAudioObjectUnknown, let s = outputStream(id), var f = physicalFormat(s) else {
+            throw NSError(domain: "SpatialBridge", code: 2, userInfo: [NSLocalizedDescriptionKey: "Audio Works output not installed."])
+        }
+        guard Int(f.mChannelsPerFrame) != count else { return }
+        let bytesPerSample = f.mChannelsPerFrame > 0 ? f.mBytesPerFrame / f.mChannelsPerFrame : 4
+        f.mChannelsPerFrame = UInt32(count)
+        f.mBytesPerFrame = bytesPerSample * UInt32(count)
+        f.mBytesPerPacket = f.mBytesPerFrame
+        try AudioObject.set(s, AudioObjectPropertyAddress(kAudioStreamPropertyPhysicalFormat), f)
     }
 
     static func depth(of f: AudioStreamBasicDescription) -> BitDepth? {

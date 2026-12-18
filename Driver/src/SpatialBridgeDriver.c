@@ -88,6 +88,10 @@ static CFStringRef gDataSourceName = NULL;
 static UInt32      gOutputTerminalType = kAudioStreamTerminalTypeSpeaker;
 static bool        gIsHidden       = false;
 static bool        gHasCustomLabels = false;                 /* SBChannelLabels was valid */
+/* True for the default identity (no SBOutputChannels, no SBChannelLabels): the device then offers
+   both Dolby Atmos 9.1.6 (16 channels) and 7.1.4 (12 channels) stream formats, and gChannelCount
+   follows the selected one. It changes only inside a device configuration change (IO stopped). */
+static bool        gLayoutSwitchable = false;
 static AudioChannelLabel gCustomLabels[kMaxChannelCount];
 
 #define kChannelCount        (gChannelCount)
@@ -123,6 +127,8 @@ typedef enum {
 static const UInt32 kSampleFormatBits[kSampleFormatCount]  = { 32, 32, 24, 16 };
 static const UInt32 kSampleFormatBytes[kSampleFormatCount] = { 4, 4, 3, 2 };
 #define kAvailablePhysicalFormatCount (kSupportedSampleRateCount * kSampleFormatCount)
+/* Channel counts offered when the layout is switchable (9.1.6 first: the default). */
+static const UInt32 kSwitchableChannelCounts[2] = { 16u, 12u };
 
 /* 7.1.4 channel order (explicit descriptions). Smaller channel counts use the
    first N entries: 2 = L R, 6 = 5.1 (L R C LFE Ls Rs), 8 = 7.1 (+ Rls Rrs). */
@@ -181,6 +187,7 @@ static inline AudioChannelLabel ChannelLabelAt(UInt32 i)
 #define kStorageKeyVolume     CFSTR("OutputVolumeScalar")
 #define kStorageKeyMute       CFSTR("OutputMute")
 #define kStorageKeyFormat     CFSTR("SampleFormat")
+#define kStorageKeyChannels   CFSTR("OutputChannels")
 
 #pragma mark - State
 
@@ -331,7 +338,15 @@ static UInt32 CurrentSampleFormat(void)
     return k < kSampleFormatCount ? k : kSampleFormatFloat32;
 }
 
-static void FillASBDWithFormat(AudioStreamBasicDescription* asbd, Float64 rate, UInt32 fmt)
+/* True if the device can run with n channels: its current count, or with a switchable layout
+   either of 9.1.6 (16) and 7.1.4 (12). */
+static bool IsSelectableChannelCount(UInt32 n)
+{
+    if (n == kChannelCount) return true;
+    return gLayoutSwitchable && (n == kSwitchableChannelCounts[0] || n == kSwitchableChannelCounts[1]);
+}
+
+static void FillASBDWithChannels(AudioStreamBasicDescription* asbd, Float64 rate, UInt32 fmt, UInt32 channels)
 {
     if (fmt >= kSampleFormatCount) fmt = kSampleFormatFloat32;
     UInt32 bytes = kSampleFormatBytes[fmt];
@@ -340,11 +355,16 @@ static void FillASBDWithFormat(AudioStreamBasicDescription* asbd, Float64 rate, 
     asbd->mFormatID         = kAudioFormatLinearPCM;
     asbd->mFormatFlags      = (fmt == kSampleFormatFloat32 ? kAudioFormatFlagIsFloat : kAudioFormatFlagIsSignedInteger)
                             | kAudioFormatFlagsNativeEndian | kAudioFormatFlagIsPacked;
-    asbd->mBytesPerPacket   = kChannelCount * bytes;
+    asbd->mBytesPerPacket   = channels * bytes;
     asbd->mFramesPerPacket  = 1;
-    asbd->mBytesPerFrame    = kChannelCount * bytes;
-    asbd->mChannelsPerFrame = kChannelCount;
+    asbd->mBytesPerFrame    = channels * bytes;
+    asbd->mChannelsPerFrame = channels;
     asbd->mBitsPerChannel   = kSampleFormatBits[fmt];
+}
+
+static void FillASBDWithFormat(AudioStreamBasicDescription* asbd, Float64 rate, UInt32 fmt)
+{
+    FillASBDWithChannels(asbd, rate, fmt, kChannelCount);
 }
 
 /* Virtual format: always float32. */
@@ -353,15 +373,15 @@ static void FillASBD(AudioStreamBasicDescription* asbd, Float64 rate)
     FillASBDWithFormat(asbd, rate, kSampleFormatFloat32);
 }
 
-/* Returns the SampleFormat an ASBD describes (interleaved, packed, native-endian, our channel
-   count, a supported rate), or -1 if it isn't one we support. */
+/* Returns the SampleFormat an ASBD describes (interleaved, packed, native-endian, a channel
+   count we can run with, a supported rate), or -1 if it isn't one we support. */
 static int SampleFormatOf(const AudioStreamBasicDescription* f)
 {
     if (f->mFormatID != kAudioFormatLinearPCM) return -1;
     if (!(f->mFormatFlags & kAudioFormatFlagIsPacked)) return -1;
     if ((f->mFormatFlags & kAudioFormatFlagIsBigEndian) != (kAudioFormatFlagsNativeEndian & kAudioFormatFlagIsBigEndian)) return -1;
     if (f->mFormatFlags & kAudioFormatFlagIsNonInterleaved) return -1;
-    if (f->mChannelsPerFrame != kChannelCount) return -1;
+    if (!IsSelectableChannelCount(f->mChannelsPerFrame)) return -1;
     if (f->mFramesPerPacket != 1) return -1;
     if (!IsSupportedSampleRate(f->mSampleRate)) return -1;
     bool isFloat = (f->mFormatFlags & kAudioFormatFlagIsFloat) != 0;
@@ -371,7 +391,7 @@ static int SampleFormatOf(const AudioStreamBasicDescription* f)
         if (isFloat != wantFloat) continue;
         if (!wantFloat && !isSigned) continue;
         if (f->mBitsPerChannel != kSampleFormatBits[k]) continue;
-        UInt32 bpf = kChannelCount * kSampleFormatBytes[k];
+        UInt32 bpf = f->mChannelsPerFrame * kSampleFormatBytes[k];
         if (f->mBytesPerFrame != bpf || f->mBytesPerPacket != bpf) continue;
         return (int)k;
     }
@@ -679,12 +699,15 @@ static void LoadIdentity(void)
 
     SInt32 ch = 0;
     gChannelCount = kDefaultChannelCount;
+    bool fixedCount = false;
     if (GetIntKey(b, CFSTR("SBOutputChannels"), &ch) && (ch == 2 || ch == 6 || ch == 8 || ch == 12 || ch == 16)) {
         gChannelCount = (UInt32)ch;
+        fixedCount = true;
     }
     UInt32 nLabels = GetChannelLabelsKey(b, gCustomLabels);
     gHasCustomLabels = (nLabels > 0);
     if (gHasCustomLabels) gChannelCount = nLabels;   /* overrides SBOutputChannels */
+    gLayoutSwitchable = !fixedCount && !gHasCustomLabels;
 
     gHasDataSource = GetFourCCKey(b, CFSTR("SBDataSource"), &fcc);
     gDataSourceID = gHasDataSource ? fcc : 0;
@@ -717,6 +740,8 @@ static OSStatus SB_Initialize(AudioServerPlugInDriverRef inDriver, AudioServerPl
     Float32 vol = 1.0f;
     SInt32 mute = 0;
     SInt32 fmt = kSampleFormatFloat32;
+    SInt32 channels = 0;
+    if (!LoadNumber(kStorageKeyChannels, kCFNumberSInt32Type, &channels)) channels = 0;
     if (!LoadNumber(kStorageKeyFormat, kCFNumberSInt32Type, &fmt) || fmt < 0 || fmt >= (SInt32)kSampleFormatCount) fmt = kSampleFormatFloat32;
     if (!LoadNumber(kStorageKeySampleRate, kCFNumberFloat64Type, &rate) || !IsSupportedSampleRate(rate)) rate = kDefaultSampleRate;
     if (!LoadNumber(kStorageKeyVolume, kCFNumberFloat32Type, &vol)) vol = 1.0f;
@@ -728,6 +753,7 @@ static OSStatus SB_Initialize(AudioServerPlugInDriverRef inDriver, AudioServerPl
     atomic_store(&gState.volumeScalar, ClampScalar(vol));
     atomic_store(&gState.muted, mute != 0);
     atomic_store(&gState.sampleFormat, (UInt32)fmt);
+    if (channels > 0 && gLayoutSwitchable && IsSelectableChannelCount((UInt32)channels)) gChannelCount = (UInt32)channels;
     pthread_mutex_unlock(&gState.mutex);
     return kAudioHardwareNoError;
 }
@@ -762,17 +788,20 @@ static OSStatus SB_RemoveDeviceClient(AudioServerPlugInDriverRef inDriver, Audio
     return kAudioHardwareNoError;
 }
 
-/* Change actions: the requested sample rate in Hz in the low 32 bits, and optionally the
-   requested physical SampleFormat + 1 in bits 32..39 (0 = keep the current format). */
+/* Change actions: the requested sample rate in Hz in the low 32 bits, optionally the
+   requested physical SampleFormat + 1 in bits 32..39 (0 = keep the current format), and
+   optionally the requested channel count in bits 40..47 (0 = keep the current count). */
 static OSStatus SB_PerformDeviceConfigurationChange(AudioServerPlugInDriverRef inDriver, AudioObjectID inDeviceObjectID, UInt64 inChangeAction, void* inChangeInfo)
 {
     (void)inChangeInfo;
     if (!IsOurDriver(inDriver)) return kAudioHardwareBadObjectError;
     if (inDeviceObjectID != kObjectID_Device) return kAudioHardwareBadObjectError;
 
-    if (inChangeAction >> 40) return kAudioHardwareIllegalOperationError;
+    if (inChangeAction >> 48) return kAudioHardwareIllegalOperationError;
     UInt32 fmtCode = (UInt32)((inChangeAction >> 32) & 0xFF);
     if (fmtCode > kSampleFormatCount) return kAudioHardwareIllegalOperationError;
+    UInt32 chCode = (UInt32)((inChangeAction >> 40) & 0xFF);
+    if (chCode != 0 && !IsSelectableChannelCount(chCode)) return kAudioHardwareIllegalOperationError;
     Float64 newRate = (Float64)(inChangeAction & 0xFFFFFFFFull);
     if (!IsSupportedSampleRate(newRate)) return kAudioHardwareIllegalOperationError;
     newRate = CanonicalSampleRate(newRate);
@@ -785,14 +814,21 @@ static OSStatus SB_PerformDeviceConfigurationChange(AudioServerPlugInDriverRef i
         fmtChanged = (CurrentSampleFormat() != newFmt);
         atomic_store(&gState.sampleFormat, newFmt);
     }
+    bool chChanged = (chCode != 0 && chCode != gChannelCount);
+    if (chChanged) gChannelCount = chCode;
     gState.sampleRate = newRate;
     gState.hostTicksPerFrame = HostTicksPerFrameForRate(newRate);
-    if (gState.ring != NULL) memset(gState.ring, 0, (size_t)kRingFrames * kBytesPerFrame);
+    /* A different channel count re-interprets the whole ring: clear all of it. */
+    if (gState.ring != NULL) memset(gState.ring, 0, (size_t)kRingFrames * (chChanged ? kMaxChannelCount * kBytesPerSample : kBytesPerFrame));
     /* If IO is (unexpectedly) running, re-anchor the timeline for the new rate. */
     if (gState.ioClientCount > 0) gState.anchorHostTime = mach_absolute_time();
     pthread_mutex_unlock(&gState.mutex);
 
     if (changed) StoreNumber(kStorageKeySampleRate, kCFNumberFloat64Type, &newRate);
+    if (chChanged) {
+        SInt32 c = (SInt32)chCode;
+        StoreNumber(kStorageKeyChannels, kCFNumberSInt32Type, &c);
+    }
     if (fmtChanged) {
         SInt32 f = (SInt32)(fmtCode - 1);
         StoreNumber(kStorageKeyFormat, kCFNumberSInt32Type, &f);
@@ -808,24 +844,28 @@ static OSStatus SB_AbortDeviceConfigurationChange(AudioServerPlugInDriverRef inD
     return kAudioHardwareNoError; /* nothing was staged */
 }
 
-/* Asks the host to schedule a sample-rate and/or physical-format change (fmt < 0 = keep the
-   current format). Must be called without the mutex held. */
-static OSStatus RequestFormatChange(Float64 rate, int fmt)
+/* Asks the host to schedule a sample-rate, physical-format and/or channel-count change
+   (fmt < 0 = keep the current format, channels 0 = keep the current count). Must be called
+   without the mutex held. */
+static OSStatus RequestFormatChange(Float64 rate, int fmt, UInt32 channels)
 {
     if (!IsSupportedSampleRate(rate)) return kAudioDeviceUnsupportedFormatError;
+    if (channels != 0 && !IsSelectableChannelCount(channels)) return kAudioDeviceUnsupportedFormatError;
     rate = CanonicalSampleRate(rate);
     bool fmtChange = (fmt >= 0 && (UInt32)fmt != CurrentSampleFormat());
-    if (rate == GetSampleRate() && !fmtChange) return kAudioHardwareNoError;
+    bool chChange = (channels != 0 && channels != kChannelCount);
+    if (rate == GetSampleRate() && !fmtChange && !chChange) return kAudioHardwareNoError;
     AudioServerPlugInHostRef host = gState.host;
     if (host == NULL || host->RequestDeviceConfigurationChange == NULL) return kAudioHardwareNotRunningError;
     UInt64 action = (UInt64)llround(rate);
     if (fmtChange) action |= ((UInt64)(fmt + 1)) << 32;
+    if (chChange) action |= ((UInt64)channels) << 40;
     return host->RequestDeviceConfigurationChange(host, kObjectID_Device, action, NULL);
 }
 
 static OSStatus RequestSampleRateChange(Float64 rate)
 {
-    return RequestFormatChange(rate, -1);
+    return RequestFormatChange(rate, -1, 0);
 }
 
 #pragma mark - PlugIn object properties
@@ -1196,18 +1236,23 @@ static OSStatus Stream_Get(AudioObjectID streamID, const AudioObjectPropertyAddr
         case kAudioStreamPropertyAvailableVirtualFormats:
         case kAudioStreamPropertyAvailablePhysicalFormats: {
             /* Virtual: float32 at every rate. Physical: every rate x every sample format,
-               highest quality first within each rate. */
+               highest quality first within each rate. A switchable layout lists all of
+               that once per channel count (9.1.6, then 7.1.4). */
             bool physical = (a->mSelector == kAudioStreamPropertyAvailablePhysicalFormats);
-            UInt32 total = physical ? kAvailablePhysicalFormatCount : kSupportedSampleRateCount;
-            AudioStreamRangedDescription list[kAvailablePhysicalFormatCount];
+            UInt32 layouts = gLayoutSwitchable ? 2 : 1;
+            UInt32 total = (physical ? kAvailablePhysicalFormatCount : kSupportedSampleRateCount) * layouts;
+            AudioStreamRangedDescription list[kAvailablePhysicalFormatCount * 2];
             memset(list, 0, sizeof(list));
             UInt32 n = 0;
-            for (UInt32 i = 0; i < kSupportedSampleRateCount; i++) {
-                UInt32 fmts = physical ? kSampleFormatCount : 1;
-                for (UInt32 k = 0; k < fmts; k++, n++) {
-                    FillASBDWithFormat(&list[n].mFormat, kSupportedSampleRates[i], k);
-                    list[n].mSampleRateRange.mMinimum = kSupportedSampleRates[i];
-                    list[n].mSampleRateRange.mMaximum = kSupportedSampleRates[i];
+            for (UInt32 l = 0; l < layouts; l++) {
+                UInt32 channels = gLayoutSwitchable ? kSwitchableChannelCounts[l] : kChannelCount;
+                for (UInt32 i = 0; i < kSupportedSampleRateCount; i++) {
+                    UInt32 fmts = physical ? kSampleFormatCount : 1;
+                    for (UInt32 k = 0; k < fmts; k++, n++) {
+                        FillASBDWithChannels(&list[n].mFormat, kSupportedSampleRates[i], k, channels);
+                        list[n].mSampleRateRange.mMinimum = kSupportedSampleRates[i];
+                        list[n].mSampleRateRange.mMaximum = kSupportedSampleRates[i];
+                    }
                 }
             }
             UInt32 full = total * (UInt32)sizeof(AudioStreamRangedDescription);
@@ -1247,7 +1292,7 @@ static OSStatus Stream_Set(AudioObjectID streamID, const AudioObjectPropertyAddr
             AudioStreamBasicDescription f;
             memcpy(&f, inData, sizeof(f));
             if (!IsSupportedFormat(&f)) return kAudioDeviceUnsupportedFormatError;
-            return RequestSampleRateChange(f.mSampleRate);
+            return RequestFormatChange(f.mSampleRate, -1, f.mChannelsPerFrame);
         }
         case kAudioStreamPropertyPhysicalFormat: {
             if (inDataSize != sizeof(AudioStreamBasicDescription)) return kAudioHardwareBadPropertySizeError;
@@ -1255,7 +1300,7 @@ static OSStatus Stream_Set(AudioObjectID streamID, const AudioObjectPropertyAddr
             memcpy(&f, inData, sizeof(f));
             int fmt = SampleFormatOf(&f);
             if (fmt < 0) return kAudioDeviceUnsupportedFormatError;
-            return RequestFormatChange(f.mSampleRate, fmt);
+            return RequestFormatChange(f.mSampleRate, fmt, f.mChannelsPerFrame);
         }
     }
     if (Stream_HasProperty(a)) return kAudioHardwareUnsupportedOperationError;

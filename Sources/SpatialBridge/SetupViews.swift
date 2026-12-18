@@ -331,6 +331,7 @@ struct DiagnosticsPane: View {
                     check("Apple headphone tuning", ok: s.tuningDifferences.isEmpty,
                           detail: s.tuningDifferences.isEmpty
                             ? "Running exactly on the macOS settings: \(s.tuningVerified) values read back from the renderer match the system files. No fallback."
+                              + (s.inputChannels == 16 ? " Layout 9.1.6: 12 speakers are Apple-tuned, the 4 extra (wides, top-middle) use standard positions." : s.inputChannels == 12 ? " Layout 7.1.4: all 12 speakers are Apple-tuned." : "")
                             : "\(s.tuningDifferences.count) of \(s.tuningVerified + s.tuningDifferences.count) values differ from the system files: \(s.tuningDifferences.prefix(4).joined(separator: ", "))",
                           action: nil)
                 }
@@ -495,6 +496,22 @@ struct SettingsPane: View {
     @EnvironmentObject var c: AppController
     @State private var confirmUninstall = false
 
+    static func layoutLabel(_ channels: Int) -> String {
+        switch channels {
+        case 16: return "9.1.6 · 16 speakers"
+        case 12: return "7.1.4 · 12 speakers"
+        case 0: return "—"
+        default: return "\(channels) channels"
+        }
+    }
+
+    private var layoutSubtitle: String {
+        if c.driverState == .active && c.loopbackLayouts.count < 2 { return "Update the output below to switch between 9.1.6 and 7.1.4" }
+        return c.loopbackChannels == 12
+            ? "Every speaker sits where Apple's headphone tuning places it"
+            : "Apple's tuning covers 12 of these 16; wides and top-middle use standard positions"
+    }
+
     static func rateLabel(_ r: Double) -> String {
         let k = r / 1000
         return k == k.rounded() ? "\(Int(k)) kHz" : String(format: "%.1f kHz", k)
@@ -546,9 +563,18 @@ struct SettingsPane: View {
                     .labelsHidden().pickerStyle(.menu).fixedSize()
                     .disabled(c.driverState != .active || c.loopbackDepths.count < 2)
                 }
+                RowDivider(inset: 50)
+                SettingsRow(title: "Speaker layout", subtitle: layoutSubtitle, symbol: "dot.radiowaves.left.and.right", tint: .indigo) {
+                    Picker("", selection: Binding(get: { c.loopbackChannels }, set: { c.setLoopbackChannels($0) })) {
+                        ForEach(c.loopbackLayouts, id: \.self) { n in Text(Self.layoutLabel(n)).tag(n) }
+                        if !c.loopbackLayouts.contains(c.loopbackChannels) { Text(Self.layoutLabel(c.loopbackChannels)).tag(c.loopbackChannels) }
+                    }
+                    .labelsHidden().pickerStyle(.menu).fixedSize()
+                    .disabled(c.driverState != .active || c.loopbackLayouts.count < 2)
+                }
                 if c.driverUpdateAvailable {
                     RowDivider(inset: 50)
-                    SettingsRow(title: "Driver update", subtitle: "Passes the Dolby decoder output untouched; volume is applied after rendering",
+                    SettingsRow(title: "Driver update", subtitle: "Adds the 7.1.4 speaker layout that Apple's headphone tuning is made for",
                                 symbol: "arrow.down.circle.fill", tint: .orange) {
                         Button("Update…") { c.installDriver() }.disabled(c.busy)
                     }

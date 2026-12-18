@@ -90,6 +90,8 @@ enum WindowSnapshot {
         if paneName == "sound" { captureSound(); return }
         if paneName == "dynamic" { captureDynamic(); return }
         if paneName == "align" { captureAlign(); return }
+        if let paneName, paneName.hasPrefix("scene") { captureScene(paneName); return }
+        if let paneName, paneName.hasPrefix("top") { captureTop(paneName); return }
         WindowOpener.open()
         if let paneName, let pane = Pane.allCases.first(where: { "\($0)" == paneName || $0.rawValue == paneName }) {
             AppController.shared.requestedPane = pane
@@ -157,6 +159,35 @@ extension WindowSnapshot {
             try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("\(name).png"))
             _ = win
         }
+    }
+
+    /// The 3D room rendered off-screen (design and position checks without music playing):
+    /// `scene` = 9.1.6 with sound, add `-714`, `-tuned` (Apple tuning positions) or `-idle`.
+    static func captureScene(_ name: String) {
+        let labels = name.contains("714") ? EngineMeters.labels714 : EngineMeters.labels916
+        let pattern: [Float] = [0.25, 0.2, 0.1, 0.05, 0, 0.02, 0, 0.01, 0.06, 0, 0.03, 0.04, 0, 0, 0.01, 0]
+        let idle = name.contains("idle")
+        let model = SpeakerSceneModel()
+        model.apply(labels: labels, levels: idle ? [] : labels.indices.map { pattern[$0 % pattern.count] }, active: !idle,
+                    tuned: name.contains("tuned"), animated: false)
+        guard let img = model.render(size: CGSize(width: 1280, height: 720)), let tiff = img.tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff), let png = rep.representation(using: .png, properties: [:]) else { return }
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Spatial Bridge/snapshots", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? png.write(to: dir.appendingPathComponent("\(name).png"))
+    }
+
+    /// The top-view map off-screen: `top` = 9.1.6 with sound on the stage, add `-714`, `-tuned`,
+    /// `-idle` or `-compact` (the menu's small map).
+    static func captureTop(_ name: String) {
+        let labels = name.contains("714") ? EngineMeters.labels714 : EngineMeters.labels916
+        let pattern: [Float] = [0.25, 0.2, 0.1, 0.05, 0, 0.02, 0, 0.01, 0.06, 0, 0.03, 0.04, 0, 0, 0.01, 0]
+        let idle = name.contains("idle"), compact = name.contains("compact")
+        let map = SpeakerMap(labels: idle ? [] : labels, levels: idle ? [] : labels.indices.map { pattern[$0 % pattern.count] },
+                             active: !idle, tuned: name.contains("tuned"), stage: !compact)
+        if compact { captureOffscreen(name, width: 172, map.frame(width: 132, height: 144).padding(20)) }
+        else { captureOffscreen(name, width: 640, map.frame(height: 360)) }
     }
 
     static func captureMenu() { captureOffscreen("menu", width: nil, MenuBarView()) }
