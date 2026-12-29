@@ -106,8 +106,12 @@ struct SERenderState {
     var tapBufferIndex: Int
     var upmix: UnsafeMutablePointer<SEUpmixState>?   // stereo -> 9.1.6 upmixer
     /// 0 = off; 1 = 2-ch source, the mixer's 16 buses always read the upmixer outputs;
-    /// 2 = adaptive (multichannel source): while only L/R carry signal, crossfade the buses to the upmix.
+    /// 2 = adaptive (multichannel source): while only L/R carry signal, crossfade the buses to the upmix;
+    /// 3 = 2-ch source through Apple's stereo spatializer (it replaces the mixer's output);
+    /// 4 = adaptive with Apple's stereo spatializer: while only L/R carry signal, crossfade the mixer's
+    ///     output to it.
     var upmixOn: Int32
+    var apple: UnsafeMutablePointer<SEAppleStereoState>? = nil   // Apple's stereo spatializer (modes 3, 4)
     // Adaptive upmix (mode 2)
     var upMap: UnsafeMutablePointer<Int>? = nil       // per source channel: upmixer output index or -1
     var upL: Int = 0, upR: Int = 1                    // source channels feeding the upmixer
@@ -300,6 +304,35 @@ final class SERenderCore {
         state.pointee.upmixOn = 2
     }
 
+    private var ownedApple: SEAppleStereo?
+    var appleStereo: SEAppleStereo? { ownedApple }
+
+    /// Build Apple's stereo spatializer for this source. Call only while IO is stopped.
+    func attachAppleStereo(hrtf: HRTFMode) throws {
+        detachAppleStereo()
+        guard channels >= 2 else { return }
+        let a = try SEAppleStereo(sampleRate: sampleRate, maxFrames: maxFrames, hrtf: hrtf)
+        ownedApple = a
+        state.pointee.apple = a.state
+    }
+
+    /// Call only while IO is stopped.
+    func detachAppleStereo() {
+        if state.pointee.upmixOn >= 3 { state.pointee.upmixOn = 0 }
+        state.pointee.apple = nil
+        ownedApple = nil
+    }
+
+    /// Route stereo through Apple's spatializer: always (2-channel source), or for a multichannel source
+    /// only while `left` / `right` alone carry signal. Call only while IO is stopped.
+    func setAppleStereo(adaptive: Bool, left: Int = 0, right: Int = 1) {
+        guard state.pointee.apple != nil, channels > max(left, right) else { return }
+        state.pointee.upL = left
+        state.pointee.upR = right
+        resetAdaptive()
+        state.pointee.upmixOn = adaptive ? 4 : 3
+    }
+
     private func resetAdaptive() {
         state.pointee.upMultiSeen = 0
         state.pointee.upSilentFrames = 0
@@ -309,15 +342,17 @@ final class SERenderCore {
         state.pointee.xfFrom = 0
     }
 
-    var upmixLevels: [Float] { ownedUpmix?.levels ?? [] }
-    /// True while the upmix actually feeds the mixer (always for 2-ch mode 1; mode 2 while engaged).
+    var upmixLevels: [Float] { state.pointee.upmixOn >= 3 ? (ownedApple?.levels ?? []) : (ownedUpmix?.levels ?? []) }
+    /// True while the upmix actually feeds the output (always for the 2-ch modes 1 and 3; modes 2 and 4
+    /// while engaged).
     var upmixEngaged: Bool {
         switch state.pointee.upmixOn {
-        case 1: return true
-        case 2: return state.pointee.upTarget != 0
+        case 1, 3: return true
+        case 2, 4: return state.pointee.upTarget != 0
         default: return false
         }
     }
+    var appleStereoOn: Bool { state.pointee.upmixOn >= 3 }
 
     private(set) var multiOutput: SEMultiOutput?
     /// Attach the per-output chains. Call only while IO is stopped (before start).
@@ -445,19 +480,21 @@ func seProcess(_ s: UnsafeMutablePointer<SERenderState>, _ framesIn: Int) {
         m.pointee.binauralRendered = (spatialMode && needBin) ? 1 : 0
     }
     let spatialOn = spatialMode && needBin
+    var appleWarm = false   // mode 4: Apple's stereo spatializer runs this block
     switch s.pointee.upmixOn {
     case 1:
         // 2-channel source: the upmix always feeds the mixer's 16 buses (spatial rendering only).
         if spatialOn, channels >= 2, let u = s.pointee.upmix {
             seUpmix(u, inBuf[0], inBuf[1], frames, meterCoef: s.pointee.meterCoef)
         }
-    case 2:
+    case 2, 4:
         // Multichannel source: engage only after >= 1 s with signal on L/R alone; any other channel carrying
         // signal in a block (anything but digital silence) disengages at once, so real 5.1 / 7.1 / Atmos is
         // never upmixed, however quiet the passage. macOS writes exact zeros to the channels a stereo source
         // does not use, and the loopback is bit-transparent (volume is applied after rendering).
         s.pointee.xfFrom = s.pointee.xf
-        if spatialOn, let u = s.pointee.upmix {
+        let own = s.pointee.upmixOn == 2 ? s.pointee.upmix : nil
+        if spatialOn, own != nil || (s.pointee.upmixOn == 4 && s.pointee.apple != nil) {
             let othersActive = otherMS > 1e-14         // -140 dBFS RMS: not digital silence
             if othersActive {
                 s.pointee.upStereoFrames = 0
@@ -477,7 +514,8 @@ func seProcess(_ s: UnsafeMutablePointer<SERenderState>, _ framesIn: Int) {
             if s.pointee.upTarget != 0 { s.pointee.xf = min(s.pointee.xf + step, 1) }
             else { s.pointee.xf = max(s.pointee.xf - step, 0) }
             // Keep the upmixer warm while the input is stereo-only so it is primed when it engages.
-            if !othersActive || s.pointee.xf > 0 || s.pointee.xfFrom > 0 {
+            appleWarm = own == nil && (!othersActive || s.pointee.xf > 0 || s.pointee.xfFrom > 0)
+            if let u = own, !othersActive || s.pointee.xf > 0 || s.pointee.xfFrom > 0 {
                 seUpmix(u, inBuf[upL], inBuf[upR], frames, meterCoef: s.pointee.meterCoef)
             }
         } else {
@@ -493,7 +531,11 @@ func seProcess(_ s: UnsafeMutablePointer<SERenderState>, _ framesIn: Int) {
     let outL = s.pointee.outL
     let outR = s.pointee.outR
     var rendered = false
-    if spatialOn, let mixer = s.pointee.mixer {
+    if spatialOn, s.pointee.upmixOn == 3, channels >= 2, let a = s.pointee.apple {
+        // 2-channel source: Apple's stereo spatializer is the whole render.
+        seAppleStereo(a, inBuf[0], inBuf[1], frames, outL, outR, meterCoef: s.pointee.meterCoef)
+        rendered = true
+    } else if spatialOn, let mixer = s.pointee.mixer {
         let abl = UnsafeMutableAudioBufferListPointer(s.pointee.outABL)
         abl[0].mNumberChannels = 1
         abl[0].mDataByteSize = UInt32(frames * 4)
@@ -513,6 +555,22 @@ func seProcess(_ s: UnsafeMutablePointer<SERenderState>, _ framesIn: Int) {
         } else {
             s.pointee.renderErrors += 1
             s.pointee.lastRenderStatus = status
+        }
+        if appleWarm, let a = s.pointee.apple {
+            // Stereo on a multichannel source: fade from the mixer's render to Apple's stereo spatializer.
+            // shortcut: the mixer still renders while fully faded over, skip it if CPU ever matters.
+            seAppleStereo(a, inBuf[upL], inBuf[upR], frames, a.pointee.tmpL, a.pointee.tmpR, meterCoef: s.pointee.meterCoef)
+            let x0 = s.pointee.xfFrom, x1 = s.pointee.xf
+            if rendered, x0 > 0 || x1 > 0 {
+                let tl = a.pointee.tmpL, tr = a.pointee.tmpR
+                let dx = (x1 - x0) / Float(frames)
+                var x = x0
+                for i in 0..<frames {
+                    x += dx
+                    outL[i] += (tl[i] - outL[i]) * x
+                    outR[i] += (tr[i] - outR[i]) * x
+                }
+            }
         }
     }
     if let m = multi {

@@ -588,3 +588,163 @@ public extension SpatialEngine {
         return AlignmentSelfTest(rows: rows, longDelayError: first - (100 + Int(10 * sr)), muteMS: Double(silentAt - mutedAt) / sr * 1000)
     }
 }
+
+/// Offline check of Apple's stereo spatializer (`StereoStyle.appleSpatial`).
+public struct AppleStereoSelfTest: Sendable {
+    public struct Row: Sendable {
+        public var sampleRate: Double
+        /// Upmixer outputs (dB relative to one input channel) for the same sound in both channels, and
+        /// for two unrelated sounds: [L, R, C, LFE, Ls, Rs].
+        public var sameDB: [Float]
+        public var unrelatedDB: [Float]
+        /// A click in, a click out: measured delay against the delay the chain declares (frames).
+        public var delay: Int
+        public var declaredDelay: Int
+        /// Rendered level relative to the input, and the largest sample (uneven buffer sizes throughout).
+        public var outputDB: Float
+        public var peak: Float
+        public var renderErrors: Int
+        public var verified: Int
+        public var differences: [String]
+        public var passed: Bool {
+            // Same sound in both channels belongs in the centre, unrelated sound in the front pair and
+            // the surrounds; the output must be there, finite and on time.
+            sameDB.count == 6 && unrelatedDB.count == 6 && sameDB[2] > sameDB[0] + 15 && sameDB[4] < -30
+                && unrelatedDB[4] > -12 && unrelatedDB[0] > -6 && delay >= declaredDelay && Double(delay) <= 0.06 * sampleRate
+                && outputDB > -20 && outputDB < 12 && peak.isFinite && peak < 4 && renderErrors == 0
+                && verified > 20 && differences.isEmpty
+        }
+    }
+    public var rows: [Row]
+    public var passed: Bool { !rows.isEmpty && rows.allSatisfy(\.passed) }
+}
+
+public extension SpatialEngine {
+    static func appleStereoSelfTest() throws -> AppleStereoSelfTest {
+        var rows: [AppleStereoSelfTest.Row] = []
+        for sr in [48000.0, 44100.0, 192000.0] {
+            let maxFrames = 4096
+            var seed: UInt64 = 88172645463325252
+            func noise() -> Float { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; return Float(Int64(bitPattern: seed) >> 40) / Float(1 << 23) * 0.1 }
+            let inL = UnsafeMutablePointer<Float>.allocate(capacity: maxFrames), inR = UnsafeMutablePointer<Float>.allocate(capacity: maxFrames)
+            let outL = UnsafeMutablePointer<Float>.allocate(capacity: maxFrames), outR = UnsafeMutablePointer<Float>.allocate(capacity: maxFrames)
+            defer { inL.deallocate(); inR.deallocate(); outL.deallocate(); outR.deallocate() }
+            // Buffer sizes a real device never keeps this uneven: the block collector must not care.
+            let sizes = [512, 100, 1024, 333, 480, 7, 2048, 4096, 941]
+
+            /// Feed `seconds` of noise (`same`: one sound in both channels) and return the upmixer's
+            /// levels plus the rendered level and peak over the second half.
+            func run(same: Bool, seconds: Double) throws -> (levels: [Float], outDB: Float, peak: Float, errors: Int, a: SEAppleStereo) {
+                let a = try SEAppleStereo(sampleRate: sr, maxFrames: maxFrames, hrtf: .off)
+                let total = Int(seconds * sr)
+                var done = 0, k = 0, sumIn = 0.0, sumOut = 0.0, counted = 0
+                var peak: Float = 0
+                while done < total {
+                    let n = min(sizes[k % sizes.count], total - done); k += 1
+                    for i in 0..<n { let x = noise(); inL[i] = x; inR[i] = same ? x : noise() }
+                    seAppleStereo(a.state, inL, inR, n, outL, outR, meterCoef: Float(1 / (0.3 * sr)))
+                    if done >= total / 2 {
+                        for i in 0..<n {
+                            sumIn += Double(inL[i] * inL[i] + inR[i] * inR[i]); sumOut += Double(outL[i] * outL[i] + outR[i] * outR[i])
+                            peak = max(peak, abs(outL[i]), abs(outR[i]))
+                        }
+                        counted += n
+                    }
+                    done += n
+                }
+                let one = Float(sqrt(sumIn / Double(2 * max(counted, 1))))
+                let levels = a.levels.map { 20 * log10f(max($0, 1e-9) / max(one, 1e-9)) }
+                return (levels, Float(10 * log10(max(sumOut, 1e-20) / max(sumIn, 1e-20))), peak, Int(a.renderErrors), a)
+            }
+            let same = try run(same: true, seconds: 6)
+            let unrelated = try run(same: false, seconds: 6)
+
+            // Delay: a single click after the chain has settled in silence.
+            let a = try SEAppleStereo(sampleRate: sr, maxFrames: maxFrames, hrtf: .off)
+            for i in 0..<maxFrames { inL[i] = 0; inR[i] = 0 }
+            for _ in 0..<8 { seAppleStereo(a.state, inL, inR, 512, outL, outR, meterCoef: 0) }
+            var best: Float = 0, at = 0, pos = 0
+            for blockIndex in 0..<40 {
+                inL[0] = blockIndex == 0 ? 0.5 : 0; inR[0] = inL[0]
+                seAppleStereo(a.state, inL, inR, 512, outL, outR, meterCoef: 0)
+                for i in 0..<512 { let v = abs(outL[i]) + abs(outR[i]); if v > best { best = v; at = pos + i } }
+                pos += 512
+            }
+            rows.append(.init(sampleRate: sr, sameDB: same.levels, unrelatedDB: unrelated.levels, delay: at, declaredDelay: a.latencyFrames,
+                              outputDB: unrelated.outDB, peak: max(same.peak, unrelated.peak), renderErrors: same.errors + unrelated.errors + Int(a.renderErrors),
+                              verified: same.a.tuningVerified, differences: same.a.tuningDifferences))
+        }
+        return AppleStereoSelfTest(rows: rows)
+    }
+}
+
+// MARK: - Apple earphone EQ presets
+
+public extension EQSettings {
+    /// Runs Apple's own EQ unit with each of Apple's earphone files and compares its measured response with our preset.
+    static func appleEarphoneSelfTest(sampleRate sr: Double = 48000) -> [(name: String, maxDifferenceDB: Double?, peakDB: Double)] {
+        let freqs = (0...150).map { 20 * pow(1000, Double($0) / 150) }
+        return applePresets.map { p in
+            let ours = preset(p.name).responseDB(at: freqs, sampleRate: sr)
+            guard let apple = appleEQResponse(file: "/System/Library/Audio/Tunings/Common/Strips/builtin_headphone_out_\(p.file).austrip", freqs: freqs, sampleRate: sr)
+            else { return (p.name, nil, ours.max() ?? 0) }
+            return (p.name, zip(ours, apple).map { abs($0 - $1) }.max(), ours.max() ?? 0)
+        }
+    }
+
+    /// Response in dB of AUNBandEQ loaded with the EQ preset stored in one of Apple's tuning strips.
+    private static func appleEQResponse(file: String, freqs: [Double], sampleRate sr: Double) -> [Double]? {
+        let nbeq = Int(kAudioUnitSubType_NBandEQ)
+        guard let data = FileManager.default.contents(atPath: file),
+              let root = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let effects = (root["strips"] as? [[String: Any]])?.first?["effects"] as? [[String: Any]],
+              let state = effects.compactMap({ $0["aupreset"] as? [String: Any] }).first(where: { $0["subtype"] as? Int == nbeq }) else { return nil }
+        var desc = AudioComponentDescription(componentType: kAudioUnitType_Effect, componentSubType: kAudioUnitSubType_NBandEQ,
+                                             componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0)
+        var instance: AudioUnit?
+        guard let comp = AudioComponentFindNext(nil, &desc), AudioComponentInstanceNew(comp, &instance) == noErr, let unit = instance else { return nil }
+        defer { AudioComponentInstanceDispose(unit) }
+        var format = AudioStreamBasicDescription(mSampleRate: sr, mFormatID: kAudioFormatLinearPCM,
+                                                 mFormatFlags: kAudioFormatFlagsNativeFloatPacked | kAudioFormatFlagIsNonInterleaved,
+                                                 mBytesPerPacket: 4, mFramesPerPacket: 1, mBytesPerFrame: 4, mChannelsPerFrame: 2, mBitsPerChannel: 32, mReserved: 0)
+        let formatSize = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        var info = state as CFPropertyList
+        // The input is an impulse: the callback writes 1 at sample time 0 and silence after it.
+        var callback = AURenderCallbackStruct(inputProc: { _, _, time, _, frames, io in
+            for b in UnsafeMutableAudioBufferListPointer(io!) {
+                let p = b.mData!.assumingMemoryBound(to: Float.self)
+                for i in 0..<Int(frames) { p[i] = time.pointee.mSampleTime == 0 && i == 0 ? 1 : 0 }
+            }
+            return noErr
+        }, inputProcRefCon: nil)
+        guard AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &format, formatSize) == noErr,
+              AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 0, &format, formatSize) == noErr,
+              AudioUnitSetProperty(unit, kAudioUnitProperty_ClassInfo, kAudioUnitScope_Global, 0, &info, UInt32(MemoryLayout<CFPropertyList>.size)) == noErr,
+              AudioUnitSetProperty(unit, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &callback, UInt32(MemoryLayout<AURenderCallbackStruct>.size)) == noErr,
+              AudioUnitInitialize(unit) == noErr else { return nil }
+        let block = 512, total = 65536
+        var out = [Float](), left = [Float](repeating: 0, count: block), right = left
+        var time = AudioTimeStamp()
+        time.mFlags = .sampleTimeValid
+        while out.count < total {
+            let status = left.withUnsafeMutableBytes { l in right.withUnsafeMutableBytes { r -> OSStatus in
+                let list = AudioBufferList.allocate(maximumBuffers: 2)
+                defer { free(list.unsafeMutablePointer) }
+                list[0] = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(block * 4), mData: l.baseAddress)
+                list[1] = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(block * 4), mData: r.baseAddress)
+                var flags = AudioUnitRenderActionFlags()
+                time.mSampleTime = Double(out.count)
+                let s = AudioUnitRender(unit, &flags, &time, 0, UInt32(block), list.unsafeMutablePointer)
+                if s == noErr { out += UnsafeBufferPointer(start: list[0].mData!.assumingMemoryBound(to: Float.self), count: block) }
+                return s
+            } }
+            guard status == noErr else { return nil }
+        }
+        return freqs.map { f in
+            let w = 2 * Double.pi * f / sr
+            var re = 0.0, im = 0.0
+            for (i, v) in out.enumerated() where v != 0 { re += Double(v) * cos(w * Double(i)); im -= Double(v) * sin(w * Double(i)) }
+            return 10 * log10(max(re * re + im * im, 1e-20))
+        }
+    }
+}

@@ -35,24 +35,32 @@ struct MainView: View {
             }
             .navigationSplitViewColumnWidth(min: 170, ideal: 190)
         } detail: {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    if let err = c.lastError {
-                        ErrorBanner(text: err) { c.lastError = nil }
-                    }
-                    switch pane ?? .overview {
-                    case .overview: OverviewPane()
-                    case .outputs: OutputsPane()
-                    case .apps: AppsPane()
-                    case .equalizer: EqualizerPane()
-                    case .headphones: DevicesPane()
-                    case .diagnostics: DiagnosticsPane()
-                    case .settings: SettingsPane()
+            let p = pane ?? .overview
+            VStack(spacing: 0) {
+                if let err = c.lastError {
+                    ErrorBanner(text: err) { c.lastError = nil }.padding([.horizontal, .top], 20)
+                }
+                switch p {
+                // These three are system forms, which scroll by themselves.
+                case .headphones: DevicesPane()
+                case .diagnostics: DiagnosticsPane()
+                case .settings: SettingsPane()
+                default:
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 18) {
+                            switch p {
+                            case .outputs: OutputsPane()
+                            case .apps: AppsPane()
+                            case .equalizer: EqualizerPane()
+                            default: OverviewPane()
+                            }
+                        }
+                        .padding(24)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-                .padding(24)
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .navigationTitle(p.rawValue)
         }
         .onChange(of: c.requestedPane) { _, p in
             if let p { pane = p; c.requestedPane = nil }
@@ -80,18 +88,17 @@ struct Card<Content: View>: View {
     var symbol: String? = nil
     @ViewBuilder var content: Content
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                if let symbol { Image(systemName: symbol).foregroundStyle(.secondary) }
-                Text(title).font(.headline)
-            }
-            content
+        GroupBox {
+            content.padding(8).frame(maxWidth: .infinity, alignment: .leading)
+        } label: {
+            Group { if let symbol { Label(title, systemImage: symbol) } else { Text(title) } }.font(.headline)
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.07)))
     }
+}
+
+extension View {
+    /// The system's own box surface, so panels follow the macOS look instead of a hand-drawn one.
+    func boxed() -> some View { GroupBox { self } }
 }
 
 // MARK: Overview
@@ -102,7 +109,7 @@ struct OverviewPane: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            PaneHeader(title: "Spatial Audio", subtitle: "Dolby Atmos and 3D sound on any headphones.")
+            PaneHeader(subtitle: "Dolby Atmos and 3D sound on any headphones.")
             NowPlayingCard(status: c.engineStatus.flatMap { $0.isRunning ? $0 : nil }, allows3D: true)
             if c.showsAppleSpatialHint { AppleSpatialHint() }
             SetupChecklist()
@@ -692,6 +699,7 @@ struct NowPlayingCard: View {
     private var labels: [String] {
         guard let s = status else { return [] }
         let n = s.channelLevels.count
+        if s.appleStereoActive, n == 6 { return ["L", "R", "C", "LFE", "Ls", "Rs"] }
         if s.upmixActive, n == 16 { return EngineMeters.labels916 }
         if let dev = c.devices.first(where: \.isSpatialBridgeLoopback), dev.outputChannelLayout.count == n,
            case .loopbackDevice? = c.engineSource {
@@ -717,7 +725,8 @@ struct NowPlayingCard: View {
                         viewToggle
                     }
                     SpeakerScene3D(labels: labels, levels: status?.channelLevels ?? [], active: status != nil,
-                                   tuned: status?.systemTuningActive ?? false, solo: c.soloChannel, onSelect: status == nil ? nil : { c.toggleSolo($0) })
+                                   tuned: status?.systemTuningActive ?? false, appleStereo: status?.appleStereoActive ?? false,
+                                   solo: c.soloChannel, onSelect: status == nil ? nil : { c.toggleSolo($0) })
                         .frame(height: 360)
                         .frame(maxWidth: .infinity)
                         .clipShape(RoundedRectangle(cornerRadius: 10))
@@ -738,7 +747,8 @@ struct NowPlayingCard: View {
                         viewToggle
                     }
                     SpeakerMap(labels: labels, levels: status?.channelLevels ?? [], active: status != nil,
-                               tuned: status?.systemTuningActive ?? false, stage: true, solo: c.soloChannel,
+                               tuned: status?.systemTuningActive ?? false, appleStereo: status?.appleStereoActive ?? false,
+                               stage: true, solo: c.soloChannel,
                                onSelect: status == nil ? nil : { c.toggleSolo($0) })
                         .frame(height: 360)
                         .frame(maxWidth: .infinity)
@@ -755,7 +765,8 @@ struct NowPlayingCard: View {
             } else {
                 HStack(alignment: .center, spacing: 16) {
                     SpeakerMap(labels: labels, levels: status?.channelLevels ?? [], active: status != nil,
-                               tuned: status?.systemTuningActive ?? false, solo: c.soloChannel, onSelect: status == nil ? nil : { c.toggleSolo($0) })
+                               tuned: status?.systemTuningActive ?? false, appleStereo: status?.appleStereoActive ?? false,
+                               solo: c.soloChannel, onSelect: status == nil ? nil : { c.toggleSolo($0) })
                         .frame(width: 132, height: 144)
                     info
                     Spacer(minLength: 0)
@@ -822,6 +833,7 @@ struct NowPlayingCard: View {
     }
 
     private func subtitle(_ s: SpatialEngineStatus) -> String {
+        if s.appleStereoActive { return "Apple spatial upmix · 5.1" }
         if s.upmixActive { return "Upmixed to 9.1.6" }
         switch s.detectedFormat {
         case .atmos9_1_6: return "9.1.6 · 6 overhead"
@@ -857,6 +869,8 @@ struct SpeakerMap: View {
     let active: Bool
     /// The Apple headphone tuning is active: show its speaker positions.
     var tuned = false
+    /// Apple's stereo spatializer is playing: show the positions of its 5.1 speakers.
+    var appleStereo = false
     /// Large map on its own dark stage, with speaker names (main window). Off: the compact map
     /// that sits on the menu's own background.
     var stage = false
@@ -888,7 +902,22 @@ struct SpeakerMap: View {
     /// Where the engine renders each channel: the views show the real virtual-speaker positions.
     /// `tuned`: the Apple headphone tuning is active, so its positions apply; otherwise the plain
     /// layout (SESpeakerLayout.forLabels, side / rear surrounds at ±110° / ±150°).
-    static func position(_ label: String, wides: Bool = true, tuned: Bool = false) -> (az: Double, el: Double)? {
+    /// Where Apple's stereo preset (aumx-3dem-appl-headphone-general-stereo.aupreset) puts the 5.1
+    /// speakers its stereo upmixer feeds.
+    static func appleStereoPosition(_ label: String) -> (az: Double, el: Double)? {
+        switch label {
+        case "C": return (0, -10)
+        case "L": return (-49, -10)
+        case "R": return (49, -10)
+        case "Ls": return (-130, 0)
+        case "Rs": return (130, 0)
+        default: return nil
+        }
+    }
+
+    /// `appleStereo`: Apple's stereo spatializer is playing, so its positions apply.
+    static func position(_ label: String, wides: Bool = true, tuned: Bool = false, appleStereo: Bool = false) -> (az: Double, el: Double)? {
+        if appleStereo, let p = appleStereoPosition(label) { return p }
         if tuned, let p = tunedPosition(label) { return p }
         let side: Double = 110, rear: Double = 150
         switch label {
@@ -970,7 +999,7 @@ struct SpeakerMap: View {
                 spots.append(Spot(index: i, label: label, rect: CGRect(x: x, y: size.height - (stage ? 30 : 5), width: w, height: h), kind: .lfe))
                 continue
             }
-            guard let p = Self.position(label, wides: wides, tuned: tuned) else { continue }
+            guard let p = Self.position(label, wides: wides, tuned: tuned, appleStereo: appleStereo) else { continue }
             let height = p.el > 0.5
             if height && p.el < 80 { elevations.insert(Int(p.el.rounded())) }
             let radius = outer * (1 - CGFloat(min(max(p.el, 0), 90)) / 90)
@@ -1172,6 +1201,7 @@ extension StereoStyle {
         case .virtualSpeakers: "Front speakers (accurate)"
         case .ambienceBed: "Wide room"
         case .upmix916: "Immersive 9.1.6 upmix"
+        case .appleSpatial: "Apple spatial upmix"
         @unknown default: rawValue
         }
     }
@@ -1180,6 +1210,7 @@ extension StereoStyle {
         case .virtualSpeakers: "Front"
         case .ambienceBed: "Wide"
         case .upmix916: "Immersive"
+        case .appleSpatial: "Apple"
         @unknown default: rawValue
         }
     }
@@ -1188,6 +1219,7 @@ extension StereoStyle {
         case .virtualSpeakers: "Accurate"
         case .ambienceBed: "Spacious"
         case .upmix916: "9.1.6 upmix"
+        case .appleSpatial: "Spatial upmix"
         @unknown default: ""
         }
     }
@@ -1196,12 +1228,13 @@ extension StereoStyle {
         case .virtualSpeakers: "Two speakers in front of you, like a studio pair. Closest to the original mix."
         case .ambienceBed: "Front speakers plus room ambience at your sides for a bigger stage."
         case .upmix916: "Stereo spread over all 16 speakers of a 9.1.6 room, including overhead."
+        case .appleSpatial: "Apple's own Spatialize Stereo: its upmixer to 5.1 and its headphone room, as on AirPods. Adds about 50 ms of delay."
         @unknown default: ""
         }
     }
 }
 
-/// Three tiles, each with a small top-down diagram of where the virtual speakers sit.
+/// One tile per style, each with a small top-down diagram of where the virtual speakers sit.
 struct StereoStylePicker: View {
     @Binding var selection: StereoStyle
     var compact: Bool
@@ -1282,6 +1315,12 @@ struct StereoStyleGlyph: View {
                 dot(-30, r, ink, 6); dot(30, r, ink, 6)
                 dot(-100, r, faint, 5); dot(100, r, faint, 5)
                 dot(-145, r, faint, 4.5); dot(145, r, faint, 4.5)
+            case .appleSpatial:
+                // Apple's stereo preset: L/R at 49 degrees, a centre, surrounds at 130.
+                var ring = Path(); ring.addEllipse(in: CGRect(x: head.x - r, y: head.y - r, width: 2 * r, height: 2 * r))
+                ctx.stroke(ring, with: .color(faint), lineWidth: 1)
+                dot(-49, r, ink, 6); dot(49, r, ink, 6); dot(0, r, ink, 5)
+                dot(-130, r, ink, 5); dot(130, r, ink, 5)
             default:
                 var ring = Path(); ring.addEllipse(in: CGRect(x: head.x - r, y: head.y - r, width: 2 * r, height: 2 * r))
                 ctx.stroke(ring, with: .color(faint), lineWidth: 1)

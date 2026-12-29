@@ -130,9 +130,35 @@ public struct EQSettings: Codable, Hashable, Sendable {
         ("Small Speakers",  [-8, -4, 2, 2, 1, 0, 0, 0.5, 1, 1]),
     ]
 
+    /// The EQs macOS applies on the Mac's headphone jack for Apple's own wired earphones of 2012
+    /// (/System/Library/Audio/Tunings/Common/Strips/builtin_headphone_out_<file>.austrip). Frequency, gain and
+    /// level are Apple's; Q is fitted to Apple's EQ unit (`appleEarphoneSelfTest` measures the difference).
+    public static let applePresets: [(name: String, file: String, preampDB: Float, bands: [EQBand])] = [
+        ("Apple A36 earphones", "a36", 0, [EQBand(frequency: 3000, gainDB: -3, q: 4.546), EQBand(frequency: 8450, gainDB: -6.2, q: 10.167)]),
+        ("Apple B15 earphones", "b15", -3.9, [EQBand(frequency: 76.5, gainDB: 3.9, q: 0.399), EQBand(frequency: 3002, gainDB: -7.5, q: 5.221),
+                                              EQBand(frequency: 7055, gainDB: -7.1, q: 5)]),
+        ("Apple B60 earphones (Foster)", "b60f", -3, [EQBand(kind: .highPass, frequency: 28, q: 0.707), EQBand(kind: .lowShelf, frequency: 85, gainDB: 3.12, q: 0.56),
+                                                      EQBand(frequency: 3209, gainDB: -2.1, q: 3.387), EQBand(frequency: 6196, gainDB: -5, q: 4.098)]),
+        ("Apple B60 earphones (Goertek)", "b60g", -5, [EQBand(kind: .highPass, frequency: 28, q: 0.707), EQBand(kind: .lowShelf, frequency: 85, gainDB: 3.12, q: 0.565),
+                                                       EQBand(frequency: 3900, gainDB: 4.1, q: 1.581), EQBand(frequency: 6011, gainDB: -1.08, q: 4.205),
+                                                       EQBand(kind: .highShelf, frequency: 8020, gainDB: 5, q: 0.707)]),
+    ]
+
     public static func preset(_ name: String) -> EQSettings {
         if name.caseInsensitiveCompare(DynamicEQ.presetName) == .orderedSame { return dynamic }
         var s = flat
+        if let p = applePresets.first(where: { $0.name == name }) {
+            // Apple's bands take the place of the nearest flat ones, so the page still shows ten in frequency order.
+            for b in p.bands {
+                let i = s.bands.indices.filter { s.bands[$0].isNeutral }.min { abs(log(s.bands[$0].frequency / b.frequency)) < abs(log(s.bands[$1].frequency / b.frequency)) }!
+                s.bands[i] = b
+            }
+            s.bands.sort { $0.frequency < $1.frequency }
+            s.preampDB = p.preampDB
+            s.presetName = name
+            s.enabled = true
+            return s
+        }
         if let p = presetGains.first(where: { $0.name == name }) {
             for i in s.bands.indices where i < p.gains.count { s.bands[i].gainDB = p.gains[i] }
             let maxBoost = p.gains.max() ?? 0

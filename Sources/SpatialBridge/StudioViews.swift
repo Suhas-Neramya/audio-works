@@ -75,14 +75,11 @@ extension AppController {
     }
 }
 
+/// One line under the toolbar saying what the page is for (the page name itself is the window title).
 struct PaneHeader: View {
-    let title: String
     let subtitle: String
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.system(size: 22, weight: .bold))
-            Text(subtitle).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }
+        Text(subtitle).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -129,7 +126,7 @@ struct OutputsPane: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            PaneHeader(title: "Outputs", subtitle: "Play to several speakers and headphones at once. Every output has its own delay, volume, tone and 3D or stereo rendering.")
+            PaneHeader(subtitle: "Play to several speakers and headphones at once. Every output has its own delay, volume, tone and 3D or stereo rendering.")
             MultiOutputHeader(showAlign: $showAlign)
             if c.multiOutputEnabled, c.activeTargets.count > 0 {
                 SyncTimeline(aligner: c.aligner, showAlign: showAlign && c.activeTargets.count > 1)
@@ -165,8 +162,7 @@ struct MultiOutputHeader: View {
                 .disabled(c.driverState != .active)
         }
         .padding(14)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.07)))
+        .boxed()
     }
 
     private var summary: String {
@@ -267,8 +263,8 @@ struct OutputCard: View {
             EQPreviewButton(uid: uid)
         }
         .padding(14)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(on && c.multiOutputEnabled ? Color.accentColor.opacity(0.6) : Color.primary.opacity(0.07), lineWidth: on && c.multiOutputEnabled ? 1.5 : 1))
+        .boxed()
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.accentColor.opacity(on && c.multiOutputEnabled ? 0.6 : 0), lineWidth: 1.5))
         .opacity(on || !c.multiOutputEnabled ? 1 : 0.7)
     }
 
@@ -384,7 +380,7 @@ struct AppsPane: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            PaneHeader(title: "Apps", subtitle: "Send each app to the outputs you choose. Apps left on System follow the macOS sound output (Audio Works for Dolby Atmos).")
+            PaneHeader(subtitle: "Send each app to the outputs you choose. Apps left on System follow the macOS sound output (Audio Works for Dolby Atmos).")
             if !c.appRoutingAvailable {
                 Label("Per-app routing needs the process-tap engine, which isn't available in this build.", systemImage: "exclamationmark.triangle.fill")
                     .font(.callout).foregroundStyle(.orange)
@@ -453,8 +449,7 @@ struct RoutingMatrix: View {
                 }
             }
         }
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.07)))
+        .boxed()
     }
 
     private func columnHeader(symbol: String, name: String) -> some View {
@@ -538,7 +533,7 @@ struct EqualizerPane: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            PaneHeader(title: "Equalizer", subtitle: "A 10-band parametric EQ for each output. Drag the points on the curve, use the faders, or pick Dynamic to let it adapt to the music.")
+            PaneHeader(subtitle: "A 10-band parametric EQ for each output. Drag the points on the curve, use the faders, or pick Dynamic to let it adapt to the music.")
             DevicePills(selected: uid) { c.eqFocusUID = $0 }
                 .fixedSize(horizontal: false, vertical: true)
             if let uid {
@@ -551,8 +546,7 @@ struct EqualizerPane: View {
                 }
                 EQCurveEditor(eq: live, selected: $selectedBand, spectrum: c.spectrum(uid))
                     .frame(height: 250)
-                    .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
-                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.07)))
+                    .boxed()
                     .overlay(alignment: .topTrailing) {
                         if c.spectrum(uid) != nil {
                             HStack(spacing: 5) {
@@ -579,25 +573,12 @@ struct DevicePills: View {
     let selected: String?
     let pick: (String) -> Void
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(c.outputCandidates, id: \.uid) { d in
-                    let on = d.uid == selected
-                    Button { pick(d.uid) } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: c.glyph(d.uid))
-                            Text(c.shortName(d.uid)).lineLimit(1)
-                            if c.target(for: d.uid).eq.enabled { Circle().fill(on ? Color.white : Color.accentColor).frame(width: 5, height: 5) }
-                        }
-                        .font(.system(size: 12, weight: .medium))
-                        .padding(.horizontal, 12).padding(.vertical, 6)
-                        .foregroundStyle(on ? .white : .primary)
-                        .background(on ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.quaternary), in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
+        Picker("Output", selection: Binding(get: { selected ?? "" }, set: pick)) {
+            ForEach(c.outputCandidates, id: \.uid) { d in
+                Text(c.shortName(d.uid) + (c.target(for: d.uid).eq.enabled ? " ●" : "")).tag(d.uid)
             }
         }
+        .pickerStyle(.segmented).labelsHidden().fixedSize()
     }
 }
 
@@ -627,6 +608,10 @@ struct EQToolbar: View {
                 }
                 Divider()
                 ForEach(EQSettings.presetGains, id: \.name) { p in
+                    Button(p.name) { eq = EQSettings.preset(p.name).with(enabled: true, keepingIDsFrom: eq) }
+                }
+                Divider()
+                ForEach(EQSettings.applePresets, id: \.name) { p in
                     Button(p.name) { eq = EQSettings.preset(p.name).with(enabled: true, keepingIDsFrom: eq) }
                 }
             } label: { Label(eq.presetName, systemImage: eq.isDynamic ? "wand.and.stars" : "slider.horizontal.3") }
@@ -817,8 +802,7 @@ struct BandStrip: View {
             }
         }
         .padding(12)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.primary.opacity(0.07)))
+        .boxed()
     }
 }
 
@@ -905,7 +889,7 @@ struct BandDetail: View {
             Toggle("On", isOn: Binding(get: { band.enabled }, set: { band.enabled = $0; edited() })).toggleStyle(.checkbox)
         }
         .padding(12)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
+        .boxed()
     }
 }
 
@@ -955,8 +939,7 @@ struct DynamicEQStrip: View {
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 9)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.07)))
+        .boxed()
     }
 
     private func stat(_ k: String, _ v: String) -> some View {

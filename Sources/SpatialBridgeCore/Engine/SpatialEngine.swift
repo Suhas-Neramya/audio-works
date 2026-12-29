@@ -215,6 +215,13 @@ public final class SpatialEngine {
         let inputLevels = core.inputLevels
         s.upmixActive = effectiveMode == .fixed && core.upmixEngaged && core.binauralRendered
         s.channelLevels = s.upmixActive ? core.upmixLevels : inputLevels
+        if s.upmixActive, core.appleStereoOn, let a = core.appleStereo {
+            s.appleStereoActive = true
+            s.systemTuningActive = true
+            s.tuningVerified = a.tuningVerified
+            s.tuningDifferences = a.tuningDifferences
+            if a.renderErrors > 0, s.lastError == nil { s.lastError = "Apple's stereo spatializer failed to render (\(a.renderErrors)x)" }
+        }
         if let m = core.multiOutput {
             // Per output; the overall level is the maximum over outputs.
             var levels: [String: [Float]] = [:]
@@ -457,9 +464,18 @@ public final class SpatialEngine {
     /// head tracking gets a plain mixer): 1 = 2-channel source, always upmixed onto a 16-bus 9.1.6 mixer;
     /// 2 = multichannel source with L and R channels, upmixed only while L/R alone carry signal.
     private func upmixKind(_ config: SpatialEngineConfiguration, _ effective: SpatialRenderMode) -> Int {
-        guard let core, config.stereoStyle == .upmix916, effective != .headTracked else { return 0 }
-        if core.channels == 2 { return 1 }
-        if core.channels > 2, adaptiveUpmixMap() != nil { return 2 }
+        guard let core, effective != .headTracked else { return 0 }
+        switch config.stereoStyle {
+        case .upmix916:
+            if core.channels == 2 { return 1 }
+            if core.channels > 2, adaptiveUpmixMap() != nil { return 2 }
+        case .appleSpatial:
+            // 3 / 4: the same two cases through Apple's stereo spatializer.
+            if core.channels == 2 { return 3 }
+            if core.channels > 2, adaptiveUpmixMap() != nil { return 4 }
+        default:
+            break
+        }
         return 0
     }
 
@@ -484,8 +500,9 @@ public final class SpatialEngine {
         mixer = nil
         let kind = upmixKind(config, effectiveMode)
         let upmix = kind == 1
-        if kind != 0 { core.attachUpmix() }
+        if kind == 1 || kind == 2 { core.attachUpmix() }
         core.setUpmix(false)
+        core.detachAppleStereo()
         upmixKindBuilt = 0
         mixerLayout = upmix ? SESpeakerLayout.forChannels(16) : layout
         let sources = upmix ? 16 : core.channels
@@ -514,6 +531,20 @@ public final class SpatialEngine {
         mixer = m
         if kind == 1 { core.setUpmix(true) }
         if kind == 2, let a = adaptiveUpmixMap() { core.setAdaptiveUpmix(map: a.map, left: a.left, right: a.right) }
+        if kind >= 3 {
+            do {
+                try core.attachAppleStereo(hrtf: config.hrtf)
+                if kind == 3 {
+                    core.setAppleStereo(adaptive: false)
+                    tuningFallback = nil   // the stereo chain brings its own Apple tuning
+                } else if let a = adaptiveUpmixMap() {
+                    core.setAppleStereo(adaptive: true, left: a.left, right: a.right)
+                }
+            } catch {
+                core.detachAppleStereo()
+                tuningFallback = "Apple's stereo spatializer could not be loaded (\(error)); stereo plays without it."
+            }
+        }
         upmixKindBuilt = kind
         core.setMixer(m.unit)
         hrtfActive = m.personalizedHRTFActive

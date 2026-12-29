@@ -155,7 +155,8 @@ public enum EngineCLI {
         common options:
           --mode off|fixed|headTracked   --hrtf auto|on|off
           --tuning system|dry   (system: the macOS headphone tuning with its room, for surround / Atmos)
-          --style (or --stereo-style) virtualSpeakers|ambienceBed|upmix916   (upmix916: stereo -> 9.1.6, fixed mode)
+          --style (or --stereo-style) virtualSpeakers|ambienceBed|upmix916|appleSpatial
+                (upmix916: stereo -> 9.1.6; appleSpatial: Apple's own stereo spatializer; both fixed mode)
           --gain <dB>   --distance <m>
           --toggle <sec> [--toggle-what mode|style|hrtf]
           (live update() every <sec>: mode off<->fixed, stereo style, or HRTF on<->off)
@@ -225,6 +226,19 @@ public enum EngineCLI {
             }
             print("macOS headphone tuning: \(st.passed ? "PASS" : "FAIL")")
         } catch { print("macOS headphone tuning: error \(error)") }
+        do {
+            let st = try SpatialEngine.appleStereoSelfTest()
+            func db(_ v: [Float]) -> String { zip(["L", "R", "C", "LFE", "Ls", "Rs"], v).map { String(format: "%@ %.0f", $0.0, $0.1) }.joined(separator: " ") }
+            for r in st.rows {
+                print(String(format: "Apple spatial upmix at %.0f kHz: same sound in both channels -> %@ dB; unrelated -> %@ dB; delay %.1f ms (at least %.1f); output %+.1f dB, peak %.2f; %d render errors; %d settings equal to the macOS files, %d different  %@",
+                             r.sampleRate / 1000, db(r.sameDB), db(r.unrelatedDB), Double(r.delay) / r.sampleRate * 1000, Double(r.declaredDelay) / r.sampleRate * 1000, r.outputDB, r.peak, r.renderErrors, r.verified, r.differences.count, r.passed ? "PASS" : "FAIL"))
+            }
+            print("Apple spatial upmix: \(st.passed ? "PASS" : "FAIL")")
+        } catch { print("Apple spatial upmix: error \(error)") }
+        print("update check: \(AppUpdate.selfTest() ? "PASS" : "FAIL")")
+        for r in EQSettings.appleEarphoneSelfTest() {
+            print(String(format: "Apple earphone EQ \"%@\": %@", r.name, r.maxDifferenceDB.map { String(format: "largest difference from Apple's EQ unit %.3f dB, loudest point %+.2f dB  %@", $0, r.peakDB, $0 < 0.05 && r.peakDB <= 0.05 ? "PASS" : "FAIL") } ?? "Apple's file or EQ unit not available on this Mac  SKIPPED"))
+        }
         let at = SpatialEngine.alignmentSelfTest()
         func ms(_ v: [Double?]) -> String { v.map { $0.map { String(format: "%.1f", $0) } ?? "-" }.joined(separator: " / ") }
         for r in at.rows { print("alignment, \(r.title): true \(ms(r.expected)) ms, measured \(ms(r.found)) ms  \(r.passed ? "PASS" : "FAIL")") }
@@ -310,8 +324,8 @@ public enum EngineCLI {
         func norm(_ s: String) -> String { s.lowercased().filter { $0.isLetter || $0.isNumber } }
         let ok = perOutput("eq") { t, v in
             if norm(v) == norm(DynamicEQ.presetName) { t.eq = .dynamic; return true }
-            guard let p = EQSettings.presetGains.first(where: { norm($0.name) == norm(v) }) else { return false }
-            t.eq = EQSettings.preset(p.name)
+            guard let name = (EQSettings.presetGains.map(\.name) + EQSettings.applePresets.map(\.name)).first(where: { norm($0) == norm(v) }) else { return false }
+            t.eq = EQSettings.preset(name)
             return true
         } && perOutput("out-gain") { t, v in
             guard let g = Float(v) else { return false }
@@ -344,9 +358,9 @@ public enum EngineCLI {
         let ins = s.channelLevels.map(db).joined(separator: " ")
         var out = String(format: "[%5.1fs] run=%@ mode=%@ %dch@%.0f fmt=%@%@ frames=%lld under=%d over=%d hrtfPers=%@ out[L R]=%@ %@ dBFS",
                          t, s.isRunning ? "y" : "n", s.effectiveMode.rawValue, s.inputChannels, s.sampleRate,
-                         s.detectedFormat.displayName, s.upmixActive ? " (upmixed 9.1.6)" : "", s.renderedFrames, s.underruns, s.overruns,
+                         s.detectedFormat.displayName, s.appleStereoActive ? " (Apple spatial upmix)" : s.upmixActive ? " (upmixed 9.1.6)" : "", s.renderedFrames, s.underruns, s.overruns,
                          s.personalizedHRTFActive ? "y" : "n", db(s.outputLevels[0]), db(s.outputLevels[1]))
-        out += (s.upmixActive ? "\n         virtual 9.1.6 dBFS: " : "\n         in dBFS: ") + ins
+        out += (s.appleStereoActive ? "\n         Apple 5.1 (L R C LFE Ls Rs) dBFS: " : s.upmixActive ? "\n         virtual 9.1.6 dBFS: " : "\n         in dBFS: ") + ins
         for (uid, l) in s.outputLevelsByDevice.sorted(by: { $0.key < $1.key }) {
             out += String(format: "\n         out %@: %@ %@ dBFS  lat %.1f ms", String(uid.prefix(40)), db(l[0]), db(l[1]), s.outputLatencyMS[uid] ?? -1)
         }

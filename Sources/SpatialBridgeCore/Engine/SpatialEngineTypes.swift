@@ -56,6 +56,10 @@ public enum StereoStyle: String, Sendable, CaseIterable {
     /// 2-ch sources are always upmixed. Multichannel sources (9.1.6, 7.1.4, ...) are upmixed only while
     /// L/R alone carry signal (>= 1 s); any other active channel switches back to the raw channels at once.
     case upmix916
+    /// Apple's own "Spatialize Stereo": the system's stereo upmixer (2 -> 5.1) into the system's
+    /// spatializer with Apple's stereo headphone preset (`SEAppleStereo`). Fixed mode only; the format
+    /// stays `.stereo`. Multichannel sources use it only while L/R alone carry signal, like `upmix916`.
+    case appleSpatial
 }
 
 /// How surround and Atmos sound is turned into headphone sound.
@@ -152,6 +156,9 @@ public struct SpatialEngineStatus: Sendable {
     /// Stereo is being upmixed to 9.1.6 right now (StereoStyle.upmix916 in fixed mode; for multichannel
     /// sources only while L/R alone carry signal). `detectedFormat` stays `.stereo`.
     public var upmixActive: Bool = false
+    /// The upmix in use is Apple's stereo spatializer (`StereoStyle.appleSpatial`): `channelLevels` are
+    /// then its six 5.1 outputs (L R C LFE Ls Rs) and the tuning fields describe its renderer.
+    public var appleStereoActive: Bool = false
     /// Output RMS (linear) for L and R after rendering + gain.
     public var outputLevels: [Float] = [0, 0]
     /// Multi-output: L/R RMS (linear) per output device UID, after that output's EQ/gain.

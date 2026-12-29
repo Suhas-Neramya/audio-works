@@ -3,34 +3,19 @@ import AVFoundation
 import SpatialBridgeCore
 import SwiftUI
 
-// Devices, Diagnostics and Settings tabs, built from grouped native-style lists.
+// Devices, Diagnostics and Settings tabs: system grouped forms.
 
-// MARK: - Grouped list building blocks
+// MARK: - Form building blocks
 
+/// A titled section of a system form (`Form` + `.formStyle(.grouped)`), the same component System Settings uses.
 struct SettingsGroup<Content: View>: View {
     var title: String? = nil
     var footer: String? = nil
     @ViewBuilder var content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if let title {
-                Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary).padding(.leading, 4)
-            }
-            VStack(spacing: 0) { content }
-                .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.07)))
-            if let footer {
-                Text(footer).font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true).padding(.horizontal, 4)
-            }
-        }
+        Section { content } header: { if let title { Text(title) } } footer: { if let footer { Text(footer) } }
     }
-}
-
-struct RowDivider: View {
-    var inset: CGFloat = 14
-    var body: some View { Divider().padding(.leading, inset) }
 }
 
 /// Small coloured symbol tile, as in System Settings.
@@ -55,19 +40,19 @@ struct SettingsRow<Trailing: View>: View {
     @ViewBuilder var trailing: Trailing
 
     var body: some View {
-        HStack(spacing: 12) {
-            if let symbol { IconTile(symbol: symbol, tint: tint) }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                if let subtitle {
-                    Text(subtitle).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        LabeledContent {
+            trailing
+        } label: {
+            HStack(spacing: 10) {
+                if let symbol { IconTile(symbol: symbol, tint: tint) }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                    if let subtitle {
+                        Text(subtitle).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
-            Spacer(minLength: 12)
-            trailing
         }
-        .padding(.horizontal, 14).padding(.vertical, 9)
-        .frame(minHeight: 40)
     }
 }
 
@@ -117,12 +102,9 @@ struct DevicesPane: View {
         let hp = visible.filter(\.isEligible)
         let others = visible.filter { !$0.isEligible }
 
-        VStack(alignment: .leading, spacing: 22) {
-            PaneHeader(title: "Devices", subtitle: "Headphones are detected automatically, whatever the brand or connection. If a device is detected wrongly, change it here.")
-
+        Form {
             SettingsGroup(title: "Spatial Audio plays on") {
                 ActiveHeadphonesRow()
-                RowDivider()
                 SettingsRow(title: "Choose headphones", subtitle: "Automatic uses the most recently connected pair.") {
                     Picker("", selection: Binding(get: { c.prefs.preferredHeadphoneUID ?? "" },
                                                   set: { c.selectHeadphones($0.isEmpty ? nil : $0) })) {
@@ -134,13 +116,13 @@ struct DevicesPane: View {
                 }
             }
 
-            SettingsGroup(title: "Headphones", footer: hp.isEmpty ? "Connect headphones by Bluetooth, USB, a wireless dongle or the headphone jack." : nil) {
+            SettingsGroup(title: "Headphones", footer: hp.isEmpty ? "Connect headphones by Bluetooth, USB, a wireless dongle or the headphone jack."
+                          : "Headphones are detected automatically, whatever the brand or connection. If a device is detected wrongly, change it here.") {
                 if hp.isEmpty {
                     SettingsRow(title: "No headphones connected", symbol: "headphones", tint: .gray)
                 }
                 ForEach(hp) { p in
                     DeviceListRow(profile: p)
-                    if p.id != hp.last?.id { RowDivider(inset: 56) }
                 }
             }
 
@@ -148,11 +130,11 @@ struct DevicesPane: View {
                 SettingsGroup(title: "Speakers and other outputs", footer: "Use “Treat as Headphones” for headphones connected through a dock, DAC or audio interface.") {
                     ForEach(others) { p in
                         DeviceListRow(profile: p)
-                        if p.id != others.last?.id { RowDivider(inset: 56) }
                     }
                 }
             }
         }
+        .formStyle(.grouped)
     }
 }
 
@@ -173,7 +155,6 @@ struct ActiveHeadphonesRow: View {
             Spacer()
             if let f = c.formatLabel { FormatBadge(text: f) }
         }
-        .padding(14)
     }
 }
 
@@ -188,61 +169,40 @@ struct DeviceListRow: View {
         let d = profile.device
         let isActive = c.activeHeadphones?.device.uid == d.uid
         let isDefault = c.defaultOutputUID == d.uid
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 12) {
-                Image(systemName: DeviceGlyph.symbol(for: d, isHeadphones: profile.isEligible))
-                    .font(.system(size: 15))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 30, height: 30)
-                    .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 7))
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(d.name).lineLimit(1)
-                        if isActive { Chip(text: "Spatial Audio", tint: .accentColor) }
-                        if isDefault { Chip(text: "Sound output", tint: .secondary) }
-                    }
-                    Text(summary(d)).font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 8)
-                Menu {
-                    Picker("Treat as", selection: Binding(get: { override.map { $0 ? 1 : 2 } ?? 0 },
-                                                          set: { c.setOverride(d.uid, isHeadphones: $0 == 0 ? nil : $0 == 1) })) {
-                        Text("Automatic (\(profile.confidence >= .possible && override == nil ? "headphones" : override == nil ? "speakers" : "detected"))").tag(0)
-                        Text("Headphones").tag(1)
-                        Text("Speakers").tag(2)
-                    }
-                    .pickerStyle(.inline)
-                } label: {
-                    Text(override == nil ? "Automatic" : (override! ? "Headphones" : "Speakers"))
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                .foregroundStyle(.secondary)
-                Button { withAnimation(.snappy(duration: 0.2)) { expanded.toggle() } } label: {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .rotationEffect(.degrees(expanded ? 90 : 0))
-                        .foregroundStyle(.tertiary)
-                        .frame(width: 20, height: 20)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Details")
+        DisclosureGroup(isExpanded: $expanded) {
+            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 5) {
+                detail("Connection", d.transport.label)
+                detail("Channels", "\(d.outputChannels) out" + (d.hasInput ? " · \(d.inputChannels) in (microphone)" : ""))
+                detail("Sample rates", d.availableSampleRates.map { rateText($0) }.joined(separator: ", ").ifEmpty("—"))
+                detail("Detected as", "\(confidenceText) — \(profile.reasons.joined(separator: "; "))")
+                detail("ID", d.uid)
             }
-            if expanded {
-                Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 5) {
-                    detail("Connection", d.transport.label)
-                    detail("Channels", "\(d.outputChannels) out" + (d.hasInput ? " · \(d.inputChannels) in (microphone)" : ""))
-                    detail("Sample rates", d.availableSampleRates.map { rateText($0) }.joined(separator: ", ").ifEmpty("—"))
-                    detail("Detected as", "\(confidenceText) — \(profile.reasons.joined(separator: "; "))")
-                    detail("ID", d.uid)
+            .font(.caption)
+            .textSelection(.enabled)
+        } label: {
+            LabeledContent {
+                Picker("Treat as", selection: Binding(get: { override.map { $0 ? 1 : 2 } ?? 0 },
+                                                      set: { c.setOverride(d.uid, isHeadphones: $0 == 0 ? nil : $0 == 1) })) {
+                    Text("Automatic").tag(0)
+                    Text("Headphones").tag(1)
+                    Text("Speakers").tag(2)
                 }
-                .font(.caption)
-                .textSelection(.enabled)
-                .padding(.leading, 42).padding(.top, 10)
+                .labelsHidden().fixedSize()
+            } label: {
+                Label {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(d.name).lineLimit(1)
+                            if isActive { Chip(text: "Spatial Audio", tint: .accentColor) }
+                            if isDefault { Chip(text: "Sound output", tint: .secondary) }
+                        }
+                        Text(summary(d)).font(.caption).foregroundStyle(.secondary)
+                    }
+                } icon: {
+                    Image(systemName: DeviceGlyph.symbol(for: d, isHeadphones: profile.isEligible)).foregroundStyle(.secondary)
+                }
             }
         }
-        .padding(.horizontal, 14).padding(.vertical, 9)
     }
 
     private func detail(_ k: String, _ v: String) -> some View {
@@ -281,15 +241,8 @@ struct DiagnosticsPane: View {
     private var s: SpatialEngineStatus? { c.engineStatus.flatMap { $0.isRunning ? $0 : nil } }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            HStack(alignment: .top) {
-                PaneHeader(title: "Diagnostics", subtitle: "Live engine status and a quick health check.")
-                Spacer()
-                Button { c.restartEngine() } label: { Label("Restart Engine", systemImage: "arrow.clockwise") }
-                    .disabled(c.engineStatus == nil)
-            }
-
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 10)], spacing: 10) {
+        Form {
+            SettingsGroup(title: "Engine") {
                 StatusTile(title: "Engine", value: s == nil ? "Stopped" : "Running",
                            detail: engineDetail, health: s == nil ? .idle : (s?.lastError == nil ? .good : .warn))
                 formatTile
@@ -311,53 +264,44 @@ struct DiagnosticsPane: View {
                       detail: driverText,
                       action: c.driverState != .active ? ("Install", { c.installDriver() })
                             : c.driverUpdateAvailable ? ("Update", { c.installDriver() }) : nil)
-                RowDivider()
                 check("Headphones", ok: c.activeHeadphones != nil,
                       detail: c.activeHeadphones?.device.name ?? "None connected", action: nil)
-                RowDivider()
                 let selected = c.defaultOutputUID == SpatialBridgeIDs.loopbackDeviceUID
                 check("Sound output", ok: selected || c.route == .off || c.route == .native,
                       detail: c.defaultOutputName, action: selected || c.driverState != .active ? nil : ("Select Audio Works", { c.selectSpatialBridgeOutput() }))
-                RowDivider()
                 let mic = AVCaptureDevice.authorizationStatus(for: .audio)
                 check("Microphone access", ok: mic == .authorized,
                       detail: mic == .authorized ? "Allowed — needed to read the Audio Works output" : "Needed to read the Audio Works output",
                       action: mic == .authorized ? nil : ("Open Settings", { Privacy.open("Privacy_Microphone") }))
-                RowDivider()
                 check("Apple Music Dolby Atmos", ok: c.musicAtmosSetting == .automatic,
                       detail: c.musicAtmosSetting.label, action: c.musicAtmosSetting == .automatic ? nil : ("Set to Automatic", { c.setMusicAtmosAutomatic() }))
                 if let s, s.effectiveMode != .off, s.systemTuningActive {
-                    RowDivider()
                     check("Apple headphone tuning", ok: s.tuningDifferences.isEmpty,
                           detail: s.tuningDifferences.isEmpty
                             ? "Running exactly on the macOS settings: \(s.tuningVerified) values read back from the renderer match the system files. No fallback."
-                              + (s.inputChannels == 16 ? " Layout 9.1.6: 12 speakers are Apple-tuned, the 4 extra (wides, top-middle) use standard positions." : s.inputChannels == 12 ? " Layout 7.1.4: all 12 speakers are Apple-tuned." : "")
+                              + (s.appleStereoActive ? " Stereo is playing through Apple's own stereo upmixer and stereo headphone preset."
+                                 : s.inputChannels == 16 ? " Layout 9.1.6: 12 speakers are Apple-tuned, the 4 extra (wides, top-middle) use standard positions." : s.inputChannels == 12 ? " Layout 7.1.4: all 12 speakers are Apple-tuned." : "")
                             : "\(s.tuningDifferences.count) of \(s.tuningVerified + s.tuningDifferences.count) values differ from the system files: \(s.tuningDifferences.prefix(4).joined(separator: ", "))",
                           action: nil)
                 }
                 if let s, s.effectiveMode != .off, let f = s.tuningFallback {
-                    RowDivider()
                     check("Apple tuning fallback", ok: false, detail: f, action: nil)
                 }
                 if let e = s?.lastError ?? c.engineStatus?.lastError {
-                    RowDivider()
                     check("Engine error", ok: false, detail: e, action: nil)
                 }
             }
 
             SettingsGroup(title: "Technical report") {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Button { withAnimation(.snappy(duration: 0.2)) { showReport.toggle() } } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
-                                    .rotationEffect(.degrees(showReport ? 90 : 0))
-                                Text(showReport ? "Hide report" : "Show report")
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        Spacer()
+                DisclosureGroup(isExpanded: $showReport) {
+                    ScrollView(.horizontal) {
+                        Text(c.diagnosticsReport())
+                            .font(.caption.monospaced())
+                            .textSelection(.enabled)
+                            .fixedSize()
+                    }
+                } label: {
+                    LabeledContent("Report") {
                         Button {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(c.diagnosticsReport(), forType: .string)
@@ -365,20 +309,13 @@ struct DiagnosticsPane: View {
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copied = false }
                         } label: { Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") }
                     }
-                    if showReport {
-                        ScrollView(.horizontal) {
-                            Text(c.diagnosticsReport())
-                                .font(.system(size: 11, design: .monospaced))
-                                .textSelection(.enabled)
-                                .fixedSize()
-                                .padding(10)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
-                    }
                 }
-                .padding(14)
             }
+        }
+        .formStyle(.grouped)
+        .toolbar {
+            Button { c.restartEngine() } label: { Label("Restart Engine", systemImage: "arrow.clockwise").labelStyle(.titleAndIcon) }
+                .disabled(c.engineStatus == nil)
         }
         .onAppear { c.refreshMusicSetting() }
     }
@@ -404,7 +341,7 @@ struct DiagnosticsPane: View {
                        health: .good, valueView: AnyView(DolbyAtmosLabel(size: 15)))
         } else {
             StatusTile(title: "Format", value: s.map { $0.detectedFormat.label.replacingOccurrences(of: "Spatialize Stereo", with: "Stereo") } ?? "—",
-                       detail: s?.upmixActive == true ? "Upmixed to 9.1.6" : (s == nil ? "Nothing playing" : "As received"), health: s == nil ? .idle : .good)
+                       detail: s?.appleStereoActive == true ? "Apple spatial upmix" : s?.upmixActive == true ? "Upmixed to 9.1.6" : (s == nil ? "Nothing playing" : "As received"), health: s == nil ? .idle : .good)
         }
     }
 
@@ -438,18 +375,18 @@ struct DiagnosticsPane: View {
     }
 
     private func check(_ title: String, ok: Bool, detail: String, action: (String, () -> Void)?) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: ok ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                .font(.system(size: 15))
-                .foregroundStyle(ok ? .green : .orange)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title)
-                Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-            }
-            Spacer()
+        LabeledContent {
             if let action { Button(action.0, action: action.1).disabled(c.busy) }
+        } label: {
+            Label {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                    Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            } icon: {
+                Image(systemName: ok ? "checkmark.circle.fill" : "exclamationmark.circle.fill").foregroundStyle(ok ? .green : .orange)
+            }
         }
-        .padding(.horizontal, 14).padding(.vertical, 9)
     }
 }
 
@@ -461,24 +398,15 @@ struct StatusTile: View {
     var valueView: AnyView? = nil
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        LabeledContent {
             HStack(spacing: 6) {
                 StatusDot(health: health)
-                Text(title.uppercased()).font(.system(size: 10, weight: .semibold)).tracking(0.4).foregroundStyle(.secondary)
+                if let valueView { valueView } else { Text(value).monospacedDigit() }
             }
-            Group {
-                if let valueView { valueView } else {
-                    Text(value).font(.system(size: 19, weight: .semibold)).monospacedDigit()
-                        .lineLimit(1).minimumScaleFactor(0.6)
-                }
-            }
-            .frame(height: 24, alignment: .leading)
-            Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+        } label: {
+            Text(title)
+            Text(detail)
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.07)))
     }
 }
 
@@ -518,19 +446,15 @@ struct SettingsPane: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            PaneHeader(title: "Settings", subtitle: "Startup, the Audio Works output, permissions and app information.")
-
+        Form {
             SettingsGroup(title: "General") {
                 SettingsRow(title: "Switch automatically", subtitle: "Use Audio Works as soon as headphones connect.", symbol: "headphones", tint: .blue) {
                     Toggle("", isOn: $c.autoActivate).toggleStyle(.switch).labelsHidden().controlSize(.small)
                 }
-                RowDivider(inset: 50)
                 SettingsRow(title: "Open at login", subtitle: "Starts quietly in the background.", symbol: "power", tint: .gray) {
                     Toggle("", isOn: Binding(get: { c.launchAtLogin }, set: { c.setLaunchAtLogin($0) }))
                         .toggleStyle(.switch).labelsHidden().controlSize(.small)
                 }
-                RowDivider(inset: 50)
                 SettingsRow(title: "Show in menu bar", subtitle: c.showMenuBarIcon ? nil : "Reopen Audio Works from Finder or Spotlight to see this window.", symbol: "menubar.rectangle", tint: .indigo) {
                     Toggle("", isOn: $c.showMenuBarIcon).toggleStyle(.switch).labelsHidden().controlSize(.small)
                 }
@@ -542,7 +466,6 @@ struct SettingsPane: View {
                     StatusText(health: c.driverState == .active && !c.driverUpdateAvailable ? .good
                                : c.driverState == .notInstalled ? .idle : .warn, text: driverText)
                 }
-                RowDivider(inset: 50)
                 SettingsRow(title: "Sample rate", subtitle: "Pick the rate your music is mastered at, or the highest",
                             symbol: "waveform", tint: .indigo) {
                     Picker("", selection: Binding(get: { c.loopbackRate }, set: { c.setLoopbackRate($0) })) {
@@ -552,7 +475,6 @@ struct SettingsPane: View {
                     .labelsHidden().pickerStyle(.menu).fixedSize()
                     .disabled(c.driverState != .active || c.loopbackRates.isEmpty)
                 }
-                RowDivider(inset: 50)
                 SettingsRow(title: "Bit depth", subtitle: "32-bit float keeps full precision; apps convert automatically",
                             symbol: "slider.vertical.3", tint: .indigo) {
                     Picker("", selection: Binding(get: { c.loopbackDepth ?? .float32 }, set: { c.setLoopbackDepth($0) })) {
@@ -563,7 +485,6 @@ struct SettingsPane: View {
                     .labelsHidden().pickerStyle(.menu).fixedSize()
                     .disabled(c.driverState != .active || c.loopbackDepths.count < 2)
                 }
-                RowDivider(inset: 50)
                 SettingsRow(title: "Speaker layout", subtitle: layoutSubtitle, symbol: "dot.radiowaves.left.and.right", tint: .indigo) {
                     Picker("", selection: Binding(get: { c.loopbackChannels }, set: { c.setLoopbackChannels($0) })) {
                         ForEach(c.loopbackLayouts, id: \.self) { n in Text(Self.layoutLabel(n)).tag(n) }
@@ -573,13 +494,11 @@ struct SettingsPane: View {
                     .disabled(c.driverState != .active || c.loopbackLayouts.count < 2)
                 }
                 if c.driverUpdateAvailable {
-                    RowDivider(inset: 50)
                     SettingsRow(title: "Driver update", subtitle: "Adds the 7.1.4 speaker layout that Apple's headphone tuning is made for",
                                 symbol: "arrow.down.circle.fill", tint: .orange) {
                         Button("Update…") { c.installDriver() }.disabled(c.busy)
                     }
                 }
-                RowDivider(inset: 50)
                 let selected = c.defaultOutputUID == SpatialBridgeIDs.loopbackDeviceUID
                 SettingsRow(title: "Sound output", subtitle: c.defaultOutputName, symbol: "speaker.wave.2.fill", tint: .pink) {
                     if c.driverState == .active && !selected {
@@ -588,7 +507,6 @@ struct SettingsPane: View {
                         StatusText(health: .good, text: "In use")
                     }
                 }
-                RowDivider(inset: 50)
                 HStack(spacing: 8) {
                     Spacer()
                     if c.busy { ProgressView().controlSize(.small) }
@@ -597,12 +515,6 @@ struct SettingsPane: View {
                     Button("Uninstall…", role: .destructive) { confirmUninstall = true }
                         .disabled(c.busy || c.driverState == .notInstalled)
                 }
-                .padding(.horizontal, 14).padding(.vertical, 10)
-            }
-            .confirmationDialog("Uninstall the Audio Works output?", isPresented: $confirmUninstall) {
-                Button("Uninstall", role: .destructive) { c.uninstallDriver() }
-            } message: {
-                Text("Sound switches back to your headphones or speakers. Dolby Atmos playback through Audio Works stops until you install it again.")
             }
 
             SettingsGroup(title: "Apple Music") {
@@ -628,7 +540,6 @@ struct SettingsPane: View {
                         if mic != .authorized { Button("Open Settings") { Privacy.open("Privacy_Microphone") } }
                     }
                 }
-                RowDivider(inset: 50)
                 SettingsRow(title: "System Audio Recording", subtitle: "Needed only to route individual apps. macOS asks the first time.", symbol: "waveform", tint: .purple) {
                     Button("Open Settings") { Privacy.open("Privacy_AudioCapture") }
                 }
@@ -639,15 +550,27 @@ struct SettingsPane: View {
                     Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 52, height: 52)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Audio Works").font(.headline)
-                        Text("Version \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0")")
+                        Text("Version \(AppController.appVersion)")
                             .font(.caption).foregroundStyle(.secondary)
                         Text("Dolby Atmos, multi-output and per-app routing for any headphones and speakers.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
                 }
-                .padding(14)
+                SettingsRow(title: "Update automatically", subtitle: "Checks GitHub each time Audio Works starts and installs a new version. Nothing about you is sent.", symbol: "arrow.down.circle", tint: .green) {
+                    HStack(spacing: 10) {
+                        StatusText(health: c.update != nil ? .warn : c.updateStatus == "Up to date" ? .good : .idle, text: c.updateStatus)
+                        if let u = c.update, !c.updating { Button("Install \(u.version)") { c.installUpdate() } }
+                        Toggle("", isOn: $c.autoUpdate).toggleStyle(.switch).labelsHidden().controlSize(.small)
+                    }
+                }
             }
+        }
+        .formStyle(.grouped)
+        .confirmationDialog("Uninstall the Audio Works output?", isPresented: $confirmUninstall) {
+            Button("Uninstall", role: .destructive) { c.uninstallDriver() }
+        } message: {
+            Text("Sound switches back to your headphones or speakers. Dolby Atmos playback through Audio Works stops until you install it again.")
         }
         .onAppear { c.refreshMusicSetting() }
     }

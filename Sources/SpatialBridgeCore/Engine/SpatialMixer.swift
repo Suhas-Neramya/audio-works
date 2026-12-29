@@ -127,6 +127,9 @@ struct SEMixerSetup: Equatable {
     var distance: Float
     var lfeGainDB: Float
     var tuning: RenderTuning = .dry
+    /// Another of the macOS headphone presets to load in place of the multichannel one (the stereo
+    /// spatializer uses Apple's stereo preset on a 5.1 bed).
+    var presetPath: String? = nil
 }
 
 /// What macOS loads into its own spatializer for multichannel sound on headphones
@@ -175,9 +178,12 @@ final class SESpatialMixer {
     private(set) var tuningVerified = 0
     private(set) var tuningDifferences: [String] = []
     private(set) var notes: [String] = []
+    private let inputProc: AURenderCallback
 
-    init(setup: SEMixerSetup, layout: SESpeakerLayout, refCon: UnsafeMutableRawPointer, maxFrames: UInt32 = 4096) throws {
+    init(setup: SEMixerSetup, layout: SESpeakerLayout, refCon: UnsafeMutableRawPointer, maxFrames: UInt32 = 4096,
+         inputProc: @escaping AURenderCallback = seMixerInputCallback) throws {
         self.setup = setup
+        self.inputProc = inputProc
         var desc = AudioComponentDescription(componentType: kAudioUnitType_Mixer,
                                              componentSubType: kAudioUnitSubType_SpatialMixer,
                                              componentManufacturer: kAudioUnitManufacturer_Apple,
@@ -245,7 +251,7 @@ final class SESpatialMixer {
                 try seAUSet(unit, SEMixerConst.propRenderingFlags, input, el, SEMixerConst.renderingFlagInterAuralDelay,
                             "SpatialMixerRenderingFlags")
             } catch { if bus == 0 { notes.append("\(error)") } }
-            let cb = AURenderCallbackStruct(inputProc: seMixerInputCallback, inputProcRefCon: refCon)
+            let cb = AURenderCallbackStruct(inputProc: inputProc, inputProcRefCon: refCon)
             try seAUSet(unit, kAudioUnitProperty_SetRenderCallback, input, el, cb, "SetRenderCallback")
         }
 
@@ -273,7 +279,10 @@ final class SESpatialMixer {
 
     /// The same steps, in the same order, as the system's own graph for multichannel sound on headphones.
     private func configureSystemBed(tag: AudioChannelLayoutTag, layout: SESpeakerLayout, refCon: UnsafeMutableRawPointer, maxFrames: UInt32) throws {
-        guard SystemTuning.available else { throw SpatialEngineError.unsupported("The macOS headphone tuning files are missing") }
+        let presetPath = setup.presetPath ?? SystemTuning.preset
+        guard SystemTuning.available, FileManager.default.isReadableFile(atPath: presetPath) else {
+            throw SpatialEngineError.unsupported("The macOS headphone tuning files are missing")
+        }
         let input = kAudioUnitScope_Input, global = kAudioUnitScope_Global
         try seAUSet(unit, kAudioUnitProperty_MaximumFramesPerSlice, global, 0, maxFrames, "MaximumFramesPerSlice")
         try seAUSet(unit, kAudioUnitProperty_ElementCount, input, 0, UInt32(1), "ElementCount")
@@ -297,7 +306,7 @@ final class SESpatialMixer {
             try seAUSet(unit, ir.property, global, 0, URL(fileURLWithPath: SystemTuning.irFolder + ir.file) as CFURL, ir.file)
         }
         // Spatial-multichannel-headphones.propstrip: speaker positions, bass level, room settings
-        guard let preset = NSDictionary(contentsOfFile: SystemTuning.preset) else {
+        guard let preset = NSDictionary(contentsOfFile: presetPath) else {
             throw SpatialEngineError.unsupported("The macOS headphone tuning preset cannot be read")
         }
         try seAUSet(unit, kAudioUnitProperty_ClassInfo, global, 0, preset as CFPropertyList, "headphone tuning preset")
@@ -311,7 +320,7 @@ final class SESpatialMixer {
             do { try seAUSet(unit, SEMixerConst.propPersonalizedHRTFMode, global, 0, hrtfValue, "PersonalizedHRTFMode") }
             catch { notes.append("\(error)") }
         }
-        let cb = AURenderCallbackStruct(inputProc: seMixerInputCallback, inputProcRefCon: refCon)
+        let cb = AURenderCallbackStruct(inputProc: inputProc, inputProcRefCon: refCon)
         try seAUSet(unit, kAudioUnitProperty_SetRenderCallback, input, 0, cb, "SetRenderCallback")
         try auCheck(AudioUnitInitialize(unit), "AudioUnitInitialize(AUSpatialMixer, system tuning)")
         verifySystemTuning(preset, layout: layout)

@@ -25,11 +25,15 @@ speakers at the same time.
 - **Auto-align.** Lines up all outputs, Bluetooth included, by timing each one with a microphone. You can also
   align by ear with sync clicks.
 - **Per-app routing.** Send individual apps to the outputs you choose.
-- **Equalizer.** A 10-band parametric EQ with presets for every output.
-- **Stereo your way.** Keep stereo as it is, widen it, or upmix it to 9.1.6. Upmixed stereo is always labelled as
-  stereo, never as Dolby Atmos.
+- **Equalizer.** A 10-band parametric EQ with presets for every output, including the EQs macOS itself applies
+  for Apple's wired earphones.
+- **Stereo your way.** Keep stereo as it is, widen it, upmix it to 9.1.6, or use **Apple spatial upmix**, which
+  runs Apple's own Spatialize Stereo on any headphones. Upmixed stereo is always labelled as stereo, never as
+  Dolby Atmos.
 - **Honest status.** The app shows the format that is really playing, and its Diagnostics page shows how the sound
   is being rendered.
+- **Updates itself.** Each time it starts, the app checks this page for a newer release and installs it. You can
+  turn that off in Settings.
 
 ## Requirements
 
@@ -54,6 +58,8 @@ Play an Atmos track and the app shows **Dolby Atmos · 9.1.6** (or **7.1.4**, if
 - System Integrity Protection stays on, and no system files are changed.
 - Your microphone is used only while you run **Auto-align → Measure**, to time your speakers and headphones.
 - Nothing is recorded, saved or sent anywhere.
+- The only time the app goes online is the update check at start: a plain request to GitHub's public releases
+  page, with nothing about you or your Mac's audio in it.
 
 ## Good to know
 

@@ -75,10 +75,10 @@ There is no output limiter: very hot masters can exceed full scale after the 3D 
 A real-time upmixer spreads the stereo signal over the 16 virtual 9.1.6 speakers:
 
 - **Centre:** each block, the correlated (centre-panned) part of the mid signal is estimated from the
-  L/R correlation and balance and moved to C, power-preserving. At most 75 % of it moves, so L/R keep a
+  L/R correlation and balance and moved to C, power-preserving. At most 50 % of it moves, so L/R keep a
   phantom centre and the image does not collapse.
 - **Front:** the L/R residual stays on L/R, with a little of it on Lw/Rw for width.
-- **Ambience:** the side signal (L−R) plus some residual goes to Ls/Rs/Rls/Rrs (-6/-7 dB). Each channel
+- **Ambience:** the side signal (L−R) only, low-passed at 7 kHz, goes to Ls/Rs/Rls/Rrs (-6/-7 dB). Each channel
   has its own 5–25 ms delay and two short allpasses, so the result is diffuse rather than doubled. The
   six heights get the same treatment high-passed at 200 Hz, at -9/-10.5 dB.
 - **LFE:** the mono sum low-passed at 100 Hz.
@@ -90,6 +90,36 @@ one core with the upmix versus 1.3 % for virtual speakers.
 This is an **upmix, not Dolby Atmos**: the detected format stays *Stereo*, `SpatialEngineStatus.upmixActive`
 is set, and the channel meters show the 16 upmixed virtual-speaker levels. Try it with
 `sbctl engine tone --channels 2 --stereo-style upmix916` (also works with `tap` and `loopback`).
+
+## Apple spatial upmix (Apple's own "Spatialize Stereo")
+
+*Stereo as → Apple spatial upmix* (`StereoStyle.appleSpatial`, `Engine/AppleStereo.swift`) runs stereo
+through the two units macOS itself uses for Spatialize Stereo on headphones (graph
+`mac_hal_spatial_stereo` in `/System/Library/Audio/Tunings/Generic/ADM/Spatial-stereo.dspg`):
+
+```
+stereo ──► Apple's stereo upmixer (aufx 'scty', 2 → 5.1) ──► AUSpatialMixer, 5.1 bed ──► headphones
+           preset aufx-scty-appl-headphone-general-stereo     preset aumx-3dem-appl-headphone-general-stereo
+```
+
+- **Nothing is re-implemented.** The upmixer is not in the public component list, but
+  `AudioDSP.component` exports its factory (`AUScottyFactory`), so the engine registers it for its own
+  process with `AudioComponentRegister`. No system file is changed.
+- **The upmixer only renders blocks of exactly its `MaximumFramesPerSlice`**, so the chain collects the
+  sound into fixed blocks (128 frames at 48 kHz) and reads the result one block later.
+- **Delay:** about 49 ms at 48 kHz end to end (the upmixer takes about twice the 21 ms it reports).
+  Fine for music, slightly late against video.
+- **Speaker positions** from Apple's stereo preset: L/R ±49° and C at −10° elevation, Ls/Rs ±130°.
+- **Stereo inside a multichannel source** (the usual case on the Audio Works output): the engine fades
+  from the multichannel render to this chain after 1 s with sound on L/R alone, and back at once when
+  any other channel plays, as for the 9.1.6 upmix.
+- **Checked:** the renderer state is read back and compared with Apple's stereo preset (102 values
+  equal, 0 different); `sbctl engine selftest` has an "Apple spatial upmix" row per sample rate.
+- **Left out:** the loudness normaliser and limiter that follow the spatializer in Apple's graph. They
+  load the same way; this engine runs without a limiter.
+- If a macOS update removes the upmixer, the mode falls back and Diagnostics says so.
+
+Try it with `sbctl engine tone --channels 2 --stereo-style appleSpatial`.
 
 ## Surround and Atmos rendering
 
@@ -161,7 +191,18 @@ sbctl driver                   driver state
 sbctl default <uid|name>       set the system output
 sbctl native create|destroy|list
 sbctl engine selftest|tone|tap|loopback ...   renderer tests (see `sbctl engine help`)
+sbctl update [--install]       compare with the latest release / update the app this tool is in
 ```
+
+## Updates
+
+`AppUpdate.swift` asks `api.github.com/repos/.../releases/latest` once at every start. A release counts only if it
+has an https `github.com` disk image with a SHA-256 digest. Installing downloads the image, checks the digest,
+mounts it read-only, and requires the app inside to have the same bundle identifier and exactly the release's
+version (so a mislabelled release cannot cause a restart loop). The copy is staged next to the running app and
+swapped in with a rename; the app then quits and a small shell waiter reopens it. With "Update automatically"
+off, Settings only shows the new version and an Install button. The build is not signed with a Developer ID, so
+macOS asks for microphone access again after each update.
 
 ## Layout
 

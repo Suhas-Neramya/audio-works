@@ -16,6 +16,7 @@ func usage() -> Int32 {
       driver                      show driver state and version
       format [<rate>] [16|24|32|float]  show / set the Audio Works sample rate and bit depth
       status                      status reported by the running Audio Works app
+      update [--install]          compare this copy with the latest release; --install replaces the app this tool is in
       engine ...                  Spatial Engine tests (engine help)
     """)
     return 2
@@ -106,6 +107,20 @@ case "native":
         }
     }
     exit(0)
+case "update":
+    Task.detached {
+        do {
+            let have = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
+            let r = try await AppUpdate.latest()
+            print("this copy \(have), latest release \(r.version)")
+            if args.contains("--install"), AppUpdate.isNewer(r.version, than: have) {
+                try await AppUpdate.install(r, over: Bundle.main.bundleURL)
+                print("installed \(r.version) at \(Bundle.main.bundlePath)")
+            }
+            exit(0)
+        } catch { print("update: \(error.localizedDescription)"); exit(1) }
+    }
+    dispatchMain()
 case "engine":
     exit(EngineCLI.run(Array(args.dropFirst())))
 default:

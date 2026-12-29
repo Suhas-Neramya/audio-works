@@ -96,6 +96,12 @@ final class AppController: ObservableObject {
     @Published var autoActivate: Bool { didSet { guard autoActivate != oldValue else { return }; prefs.autoActivate = autoActivate } }
     @Published var showMenuBarIcon: Bool { didSet { guard showMenuBarIcon != oldValue else { return }; prefs.showMenuBarIcon = showMenuBarIcon } }
     @Published var launchAtLogin: Bool = SMAppService.mainApp.status == .enabled
+    @Published var autoUpdate: Bool { didSet { guard autoUpdate != oldValue else { return }; prefs.autoUpdate = autoUpdate } }
+    /// A release newer than this build, found by the check at start.
+    @Published private(set) var update: AppUpdate.Release?
+    @Published private(set) var updateStatus = "Checking…"
+    @Published private(set) var updating = false
+    static let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
     @Published var multiOutputEnabled: Bool { didSet { guard multiOutputEnabled != oldValue else { return }; prefs.multiOutputEnabled = multiOutputEnabled; reconcile(routeChanged: true) } }
     @Published private(set) var outputTargets: [String: OutputTarget] = [:]
     /// Playback latency per output as measured by microphone.
@@ -121,6 +127,7 @@ final class AppController: ObservableObject {
         appleSpatialHintDismissed = prefs.appleSpatialHintDismissed
         autoActivate = prefs.autoActivate
         showMenuBarIcon = prefs.showMenuBarIcon
+        autoUpdate = prefs.autoUpdate
         multiOutputEnabled = prefs.multiOutputEnabled
         outputTargets = prefs.outputTargets
         measuredLatency = prefs.measuredLatency
@@ -154,6 +161,7 @@ final class AppController: ObservableObject {
         statusTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
             Task { @MainActor in AppController.shared.writeStatusFile() }
         }
+        checkForUpdate()
         log.info("Audio Works started")
     }
 
@@ -627,6 +635,44 @@ final class AppController: ObservableObject {
         }
     }
 
+    // MARK: Updates
+
+    /// Runs once at every start: asks GitHub for the latest release and installs it when "Update automatically" is on.
+    private func checkForUpdate() {
+        Task {
+            do {
+                let r = try await AppUpdate.latest()
+                guard AppUpdate.isNewer(r.version, than: Self.appVersion) else { updateStatus = "Up to date"; return }
+                update = r
+                updateStatus = "Version \(r.version) is available"
+                if autoUpdate { installUpdate() }
+            } catch {
+                updateStatus = "Could not check for updates: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func installUpdate() {
+        guard let r = update, !updating else { return }
+        updating = true
+        updateStatus = "Installing version \(r.version)…"
+        let app = Bundle.main.bundleURL
+        Task {
+            do {
+                try await Task.detached { try await AppUpdate.install(r, over: app) }.value
+                // Reopen the new copy once this one has quit.
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/bin/sh")
+                p.arguments = ["-c", "while kill -0 \(getpid()) 2>/dev/null; do sleep 0.2; done; open \"$0\"", app.path]
+                try p.run()
+                NSApp.terminate(nil)
+            } catch {
+                updating = false
+                updateStatus = "Update failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
     func setLaunchAtLogin(_ on: Bool) {
         do {
             if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
@@ -696,7 +742,8 @@ final class AppController: ObservableObject {
                 if s.systemTuningActive {
                     lines.append("Rendering: macOS headphone tuning, \(s.tuningDifferences.isEmpty ? "exact" : "NOT exact") (\(s.tuningVerified) values equal to the system files, \(s.tuningDifferences.count) different)")
                     if !s.tuningDifferences.isEmpty { lines.append("Rendering differences: " + s.tuningDifferences.joined(separator: ", ")) }
-                    if s.inputChannels == 16 { lines.append("Layout: 9.1.6 (12 speakers Apple-tuned; wides and top-middle at standard positions)") }
+                    if s.appleStereoActive { lines.append("Stereo: Apple spatial upmix (Apple's stereo upmixer to 5.1 and stereo headphone preset)") }
+                    else if s.inputChannels == 16 { lines.append("Layout: 9.1.6 (12 speakers Apple-tuned; wides and top-middle at standard positions)") }
                     else if s.inputChannels == 12 { lines.append("Layout: 7.1.4 (all 12 speakers Apple-tuned)") }
                 } else {
                     lines.append("Rendering: dry (virtual speakers, no room)")

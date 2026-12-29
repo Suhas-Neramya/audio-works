@@ -55,6 +55,7 @@ final class Preferences {
             "tuning": RenderTuning.system.rawValue,
             "autoActivate": true,
             "showMenuBarIcon": true,
+            "autoUpdate": true,
             "outputGainDB": 0.0,
         ])
         for k in ["room", "clarityEQ"] { d.removeObject(forKey: k) }   // removed features
@@ -94,6 +95,10 @@ final class Preferences {
     var autoActivate: Bool {
         get { d.bool(forKey: "autoActivate") }
         set { d.set(newValue, forKey: "autoActivate") }
+    }
+    var autoUpdate: Bool {
+        get { d.bool(forKey: "autoUpdate") }
+        set { d.set(newValue, forKey: "autoUpdate") }
     }
     var showMenuBarIcon: Bool {
         get { d.bool(forKey: "showMenuBarIcon") }

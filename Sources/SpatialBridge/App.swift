@@ -46,7 +46,7 @@ enum WindowOpener {
     @MainActor static func open() {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
-        if let w = NSApp.windows.first(where: { $0.identifier?.rawValue == "main" || $0.title == "Audio Works" }) {
+        if let w = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }) {
             w.makeKeyAndOrderFront(nil)
         } else {
             openAction?()
@@ -97,7 +97,7 @@ enum WindowSnapshot {
             AppController.shared.requestedPane = pane
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-            guard let w = NSApp.windows.first(where: { $0.identifier?.rawValue == "main" || $0.title == "Audio Works" }),
+            guard let w = NSApp.windows.first(where: { $0.identifier?.rawValue.hasPrefix("main") == true }),
                   let view = w.contentView?.superview ?? w.contentView,
                   let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
             view.cacheDisplay(in: view.bounds, to: rep)

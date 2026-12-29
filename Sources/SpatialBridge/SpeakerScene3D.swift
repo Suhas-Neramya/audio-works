@@ -13,6 +13,8 @@ struct SpeakerScene3D: NSViewRepresentable {
     let active: Bool
     /// The Apple headphone tuning is active: show its speaker positions.
     var tuned = false
+    /// Apple's stereo spatializer is playing: show the positions of its 5.1 speakers.
+    var appleStereo = false
     /// Isolated channel (highlighted; the other speakers dim).
     var solo: Int? = nil
     /// Click on a speaker (its index) or on empty space (nil).
@@ -39,13 +41,13 @@ struct SpeakerScene3D: NSViewRepresentable {
         cc.maximumVerticalAngle = 80
         cc.inertiaEnabled = true
         v.onSelect = onSelect
-        model.apply(labels: labels, levels: levels, active: active, tuned: tuned, solo: solo, animated: false)
+        model.apply(labels: labels, levels: levels, active: active, tuned: tuned, appleStereo: appleStereo, solo: solo, animated: false)
         return v
     }
 
     func updateNSView(_ v: SCNView, context: Context) {
         (v as? SpeakerSCNView)?.onSelect = onSelect
-        context.coordinator.apply(labels: labels, levels: levels, active: active, tuned: tuned, solo: solo, animated: true)
+        context.coordinator.apply(labels: labels, levels: levels, active: active, tuned: tuned, appleStereo: appleStereo, solo: solo, animated: true)
     }
 }
 
@@ -175,12 +177,12 @@ final class SpeakerSceneModel: NSObject, SCNSceneRendererDelegate {
 
     // MARK: Updates
 
-    func apply(labels: [String], levels: [Float], active: Bool, tuned: Bool = false, solo: Int? = nil, animated: Bool) {
+    func apply(labels: [String], levels: [Float], active: Bool, tuned: Bool = false, appleStereo: Bool = false, solo: Int? = nil, animated: Bool) {
         let shown = labels.isEmpty ? Self.defaultLayout : labels
-        let key = shown.joined(separator: ",") + (tuned ? "|tuned" : "")
+        let key = shown.joined(separator: ",") + (tuned ? "|tuned" : "") + (appleStereo ? "|apple" : "")
         if key != layoutKey {
             layoutKey = key
-            buildSpeakers(shown, tuned: tuned)
+            buildSpeakers(shown, tuned: tuned, appleStereo: appleStereo)
         }
         var anyLit = false
         SCNTransaction.begin()
@@ -256,10 +258,10 @@ final class SpeakerSceneModel: NSObject, SCNSceneRendererDelegate {
 
     /// Where a speaker is drawn: exactly the direction the engine renders it from. The subwoofer
     /// has no direction, so it sits on the floor in front.
-    static func point(_ label: String, wides: Bool = true, tuned: Bool = false) -> SCNVector3? {
+    static func point(_ label: String, wides: Bool = true, tuned: Bool = false, appleStereo: Bool = false) -> SCNVector3? {
         if label == "LFE" { return SCNVector3(-0.48, floorY + 0.15, -earRadius * 1.12) }
         if label == "LFE2" { return SCNVector3(0.48, floorY + 0.15, -earRadius * 1.12) }
-        guard let p = SpeakerMap.position(label, wides: wides, tuned: tuned) else { return nil }
+        guard let p = SpeakerMap.position(label, wides: wides, tuned: tuned, appleStereo: appleStereo) else { return nil }
         return domePoint(az: p.az, el: p.el)
     }
 
@@ -387,7 +389,7 @@ final class SpeakerSceneModel: NSObject, SCNSceneRendererDelegate {
     /// Every sound source is a pair of glowing rings with a soft disc of light between them, turned
     /// toward the listener: a wide ring in front and a smaller one behind, like a shallow dish.
     /// The rings brighten with the channel's level and send ripples toward the listener.
-    private func buildSpeakers(_ labels: [String], tuned: Bool) {
+    private func buildSpeakers(_ labels: [String], tuned: Bool, appleStereo: Bool) {
         speakerRoot.childNodes.forEach { $0.removeFromParentNode() }
         speakers.removeAll()
         var pills: [SCNNode] = []
@@ -397,7 +399,7 @@ final class SpeakerSceneModel: NSObject, SCNSceneRendererDelegate {
 
         // One ring per elevation the height speakers use, at that elevation on the dome.
         let elevations = Set(labels.compactMap { l -> Int? in
-            guard !l.hasPrefix("LFE"), let e = SpeakerMap.position(l, wides: wides, tuned: tuned)?.el, e > 0.5, e < 80 else { return nil }
+            guard !l.hasPrefix("LFE"), let e = SpeakerMap.position(l, wides: wides, tuned: tuned, appleStereo: appleStereo)?.el, e > 0.5, e < 80 else { return nil }
             return Int(e.rounded())
         })
         for e in elevations {
@@ -406,9 +408,9 @@ final class SpeakerSceneModel: NSObject, SCNSceneRendererDelegate {
         }
 
         for (i, label) in labels.enumerated() {
-            guard var p = Self.point(label, wides: wides, tuned: tuned) else { continue }
+            guard var p = Self.point(label, wides: wides, tuned: tuned, appleStereo: appleStereo) else { continue }
             let isSub = label.hasPrefix("LFE")
-            let isHeight = !isSub && (SpeakerMap.position(label, wides: wides, tuned: tuned)?.el ?? 0) > 0.5
+            let isHeight = !isSub && (SpeakerMap.position(label, wides: wides, tuned: tuned, appleStereo: appleStereo)?.el ?? 0) > 0.5
             let R: CGFloat = isSub ? 0.24 : (isHeight ? 0.15 : 0.17)
             if isSub { p.y = Self.floorY + 0.03 }   // the subwoofer's rings lie on the floor
 
